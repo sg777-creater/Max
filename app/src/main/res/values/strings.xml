@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">Max AI</string>
+    <string name="accessibility_service_label">Max AI Screen Control</string>
+    <string name="accessibility_service_description">Allows Max AI to see screen elements, scroll up or down, tap buttons, type dictated text into focused fields, and answer questions about what is on your screen when you give a voice or text command.</string>
+
+    <string name="nav_core">Core</string>
+    <string name="nav_console">Console</string>
+    <string name="nav_systems">Systems</string>
+
+    <string name="status_standby">STANDBY</string>
+    <string name="status_listening">LISTENING</string>
+    <string name="status_thinking">ANALYZING</string>
+    <string name="status_speaking">SPEAKING</string>
+    <string name="status_executing">EXECUTING</string>
+    <string name="status_dictating">LIVE TYPE</string>
+
+    <string name="greeting_subtitle">Personal tactical voice assistant ready, Sir.</string>
+    <string name="tap_to_speak">Tap core to speak</string>
+    <string name="tap_to_stop">Tap to stop</string>
+    <string name="command_input_hint">Ask Max or give a command…</string>
+    <string name="send_command">Send command</string>
+
+    <string name="disclosure_title">Enable Screen Control</string>
+    <string name="disclosure_body">Max AI uses Android Accessibility Service only to perform actions you explicitly command:\n\n• Scroll up &amp; down inside apps\n• Tap buttons or links by name\n• Type your spoken words into active text fields\n• Read screen text or capture a screenshot when you ask Max what is on screen\n\nScreen data is only processed on your command and is never stored on external servers or shared.</string>
+    <string name="disclosure_confirm">Open Settings</string>
+    <string name="disclosure_cancel">Not Now</string>
+
+    <string name="overlay_disclosure_title">Enable Floating Max Orb</string>
+    <string name="overlay_disclosure_body">Allow Display Over Other Apps so a compact Max AI button stays accessible while you use YouTube, WhatsApp, or Chrome.</string>
+</resources>

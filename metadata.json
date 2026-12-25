@@ -1,0 +1,6 @@
+{
+  "name": "Max AI",
+  "description": "Jarvis-style voice assistant powered by Gemini AI with screen control, YouTube playback, calling, scrolling, typing, and male voice replies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
