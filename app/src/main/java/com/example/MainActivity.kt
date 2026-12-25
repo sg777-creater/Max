@@ -367,6 +367,12 @@ private fun MaxAppRoot(
                     onLanguageSelected = { mode ->
                         viewModel.updateSettings { it.copy(languageMode = mode) }
                     },
+                    onPersonalitySelected = { personality ->
+                        viewModel.updateSettings { it.copy(personality = personality) }
+                    },
+                    onNicknameChange = { name ->
+                        viewModel.updateSettings { it.copy(userNickname = name) }
+                    },
                     onPitchChange = { pitch ->
                         viewModel.updateSettings { it.copy(voicePitch = pitch) }
                     },

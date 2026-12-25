@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.model.LanguageMode
+import com.example.model.MaxPersonality
 import com.example.model.MaxSettings
 
 class MaxPreferences(context: Context) {
@@ -16,11 +17,16 @@ class MaxPreferences(context: Context) {
             ?: LanguageMode.HINGLISH
         val rawVoice = prefs.getString(KEY_VOICE_NAME, "").orEmpty()
         val geminiVoice = com.example.model.GeminiMaleVoice.fromId(rawVoice).id
+        val rawPersonality = prefs.getString(KEY_PERSONALITY, MaxPersonality.DOST.name)
+        val personality = MaxPersonality.entries.firstOrNull { it.name == rawPersonality }
+            ?: MaxPersonality.DOST
         return MaxSettings(
-            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 0.88f).coerceIn(0.55f, 1.35f),
+            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 0.90f).coerceIn(0.55f, 1.35f),
             voiceRate = prefs.getFloat(KEY_VOICE_RATE, 1.05f).coerceIn(0.65f, 1.5f),
             selectedVoiceName = geminiVoice,
             languageMode = lang,
+            personality = personality,
+            userNickname = prefs.getString(KEY_USER_NICKNAME, "").orEmpty().trim(),
             autoSpeakReplies = prefs.getBoolean(KEY_AUTO_SPEAK, true),
             autoPlayFirstYouTubeResult = prefs.getBoolean(KEY_AUTO_PLAY_YT, true),
             wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, false),
@@ -35,6 +41,8 @@ class MaxPreferences(context: Context) {
             .putFloat(KEY_VOICE_RATE, settings.voiceRate)
             .putString(KEY_VOICE_NAME, settings.selectedVoiceName)
             .putString(KEY_LANG_MODE, settings.languageMode.name)
+            .putString(KEY_PERSONALITY, settings.personality.name)
+            .putString(KEY_USER_NICKNAME, settings.userNickname.trim())
             .putBoolean(KEY_AUTO_SPEAK, settings.autoSpeakReplies)
             .putBoolean(KEY_AUTO_PLAY_YT, settings.autoPlayFirstYouTubeResult)
             .putBoolean(KEY_WAKE_WORD, settings.wakeWordEnabled)
@@ -70,5 +78,7 @@ class MaxPreferences(context: Context) {
         const val KEY_LIVE_CONV = "live_conversation_enabled"
         const val KEY_WAKE_HIGH_SENS = "wake_high_sensitivity"
         const val KEY_GEMINI_API_KEY = "user_gemini_api_key"
+        const val KEY_PERSONALITY = "personality_mode"
+        const val KEY_USER_NICKNAME = "user_nickname"
     }
 }

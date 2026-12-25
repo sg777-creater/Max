@@ -152,7 +152,7 @@ fun CoreScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "MK-IV",
+                                text = "${state.settings.personality.name} · ${state.currentMood.label.uppercase()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.primary,
                                 maxLines = 1,
@@ -163,9 +163,9 @@ fun CoreScreen(
                     }
                     Text(
                         text = if (state.status.hasAccessibilityEnabled) {
-                            "Screen Control Online · Male Voice Ready"
+                            "Screen Control Online · ${state.settings.selectedVoiceName} Voice"
                         } else {
-                            "Voice Online · Tap to enable Screen Control"
+                            "Voice Ready · Tap to enable Screen Control"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.status.hasAccessibilityEnabled) {

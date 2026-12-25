@@ -29,6 +29,7 @@ import com.example.model.LanguageMode
 import com.example.model.MaxActionCommand
 import com.example.model.MaxActionType
 import com.example.model.MaxAiDecision
+import com.example.model.MaxMood
 import com.example.model.MaxSettings
 import com.example.model.ScreenSnapshot
 import com.example.model.SystemStatus
@@ -55,7 +56,8 @@ data class MaxUiState(
     val phase: AssistantPhase = AssistantPhase.STANDBY,
     val liveTranscript: String = "",
     val lastUserCommand: String = "",
-    val assistantReply: String = "नमस्ते सर, मैं मैक्स हूँ। हुकुम कीजिए — क्या करना है?",
+    val assistantReply: String = "अरे आ गया मेरा दोस्त! बोल भाई, आज क्या चल रहा है?",
+    val currentMood: MaxMood = MaxMood.FRIENDLY,
     val lastActionBadge: String = "",
     val lastActionSucceeded: Boolean = true,
     val errorMessage: String? = null,
@@ -136,10 +138,12 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             _liveAudioLevel.value = level
         },
         onUserTranscript = { text ->
+            val mood = MaxMood.detectFrom(text)
             _uiState.update {
                 it.copy(
                     liveTranscript = text,
-                    lastUserCommand = text
+                    lastUserCommand = text,
+                    currentMood = mood
                 )
             }
         },
@@ -160,7 +164,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isGeminiLiveActive = false,
                         liveModelLabel = "",
-                        errorMessage = null
+                        errorMessage = reason
                     )
                 }
                 if (_uiState.value.isLiveChatActive && _uiState.value.status.hasMicPermission) {
@@ -411,6 +415,8 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             apiKey = apiKey,
             voiceName = _uiState.value.settings.selectedVoiceName,
             languageMode = _uiState.value.settings.languageMode,
+            personality = _uiState.value.settings.personality,
+            userNickname = _uiState.value.settings.userNickname,
             initialPrompt = initialPrompt
         )
     }
@@ -460,6 +466,30 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                         else -> MaxActionType.GLOBAL_BACK
                     }
                 )
+                "check_battery" -> MaxActionCommand(type = MaxActionType.CHECK_BATTERY)
+                "open_settings_panel" -> MaxActionCommand(
+                    type = MaxActionType.OPEN_SETTINGS_PANEL,
+                    target = call.args.optString("panel", "settings")
+                )
+                "set_alarm" -> MaxActionCommand(
+                    type = MaxActionType.SET_ALARM,
+                    target = call.args.optString("time"),
+                    extra = call.args.optString("label")
+                )
+                "web_search" -> MaxActionCommand(
+                    type = MaxActionType.WEB_SEARCH,
+                    target = call.args.optString("query")
+                )
+                "media_control" -> MaxActionCommand(
+                    type = MaxActionType.MEDIA_CONTROL,
+                    target = call.args.optString("action", "play_pause")
+                )
+                "send_whatsapp" -> MaxActionCommand(
+                    type = MaxActionType.SEND_WHATSAPP,
+                    target = call.args.optString("recipient"),
+                    extra = call.args.optString("message")
+                )
+                "open_camera" -> MaxActionCommand(type = MaxActionType.OPEN_CAMERA)
                 else -> null
             }
 
@@ -745,11 +775,13 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             shouldEndLiveAfterSpeech = true
         }
 
+        val mood = MaxMood.detectFrom(commandText)
         _uiState.update {
             it.copy(
                 phase = AssistantPhase.EXECUTING,
                 lastUserCommand = commandText,
                 liveTranscript = commandText,
+                currentMood = mood,
                 commandDraft = "",
                 errorMessage = null
             )
@@ -800,6 +832,8 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     languageMode = _uiState.value.settings.languageMode,
                     screenSnapshot = snapshot,
                     recentContext = recentConversation.toList(),
+                    personality = _uiState.value.settings.personality,
+                    userNickname = _uiState.value.settings.userNickname,
                     useFirebase = firebaseReady,
                     fallbackApiKey = fallbackKey
                 )
@@ -1092,6 +1126,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val executionNotes = mutableListOf<String>()
+        var batterySpeechOverride: String? = null
         for (action in decision.actions) {
             if (action.type == MaxActionType.CHAT_ONLY) continue
             val result = actionExecutor.execute(
@@ -1101,14 +1136,22 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             if (!result.succeeded) {
                 allSucceeded = false
             }
+            if (action.type == MaxActionType.CHECK_BATTERY && result.succeeded) {
+                batterySpeechOverride = "भाई, ${result.summary}।"
+            }
             executionNotes.add(result.summary)
         }
 
-        if (executionNotes.isNotEmpty() && !allSucceeded) {
-            finalReply = "${decision.replyText}\n(${executionNotes.joinToString("; ")})"
+        val spokenReply = batterySpeechOverride ?: decision.replyText
+        finalReply = if (batterySpeechOverride != null) {
+            batterySpeechOverride
+        } else if (executionNotes.isNotEmpty() && !allSucceeded) {
+            "${decision.replyText}\n(${executionNotes.joinToString("; ")})"
+        } else {
+            finalReply
         }
 
-        rememberTurn(commandText, decision.replyText)
+        rememberTurn(commandText, spokenReply)
         saveLog(commandText, finalReply, rawBadge, allSucceeded)
 
         _uiState.update {
@@ -1121,7 +1164,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (_uiState.value.settings.autoSpeakReplies) {
-            voiceEngine.speak(decision.replyText)
+            voiceEngine.speak(spokenReply)
         } else if (shouldEndLiveAfterSpeech) {
             shouldEndLiveAfterSpeech = false
             _uiState.update { it.copy(isLiveChatActive = false) }

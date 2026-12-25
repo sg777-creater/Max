@@ -32,7 +32,14 @@ enum class MaxActionType {
     VOLUME_DOWN,
     VOLUME_MUTE,
     ANALYZE_SCREEN,
-    START_LIVE_TYPING;
+    START_LIVE_TYPING,
+    CHECK_BATTERY,
+    OPEN_SETTINGS_PANEL,
+    SET_ALARM,
+    WEB_SEARCH,
+    MEDIA_CONTROL,
+    SEND_WHATSAPP,
+    OPEN_CAMERA;
 
     companion object {
         fun fromWire(value: String?): MaxActionType {
@@ -131,11 +138,68 @@ enum class GeminiMaleVoice(
     }
 }
 
+enum class MaxPersonality(
+    val label: String,
+    val subtitle: String
+) {
+    DOST("Dost (Best Friend)", "Warm, playful, emotional Hindi friend"),
+    CARING("Caring", "Soft, empathetic & deeply supportive"),
+    JARVIS("JARVIS Pro", "Crisp, witty, formal Tony Stark butler")
+}
+
+enum class MaxMood(val label: String) {
+    FRIENDLY("Friendly"),
+    HAPPY("Happy"),
+    CARING("Caring"),
+    EXCITED("Excited"),
+    CALM("Calm"),
+    FOCUSED("Focused");
+
+    companion object {
+        fun detectFrom(text: String): MaxMood {
+            val l = text.lowercase()
+            return when {
+                SAD_WORDS.any { l.contains(it) } -> CARING
+                HAPPY_WORDS.any { l.contains(it) } -> HAPPY
+                EXCITED_WORDS.any { l.contains(it) } -> EXCITED
+                TIRED_WORDS.any { l.contains(it) } -> CALM
+                CMD_WORDS.any { l.contains(it) } -> FOCUSED
+                else -> FRIENDLY
+            }
+        }
+
+        private val SAD_WORDS = listOf(
+            "sad", "dukhi", "tension", "stress", "pareshan", "mood off", "bura lag",
+            "rona", "akela", "lonely", "heartbreak", "breakup", "upset", "cry", "depressed",
+            "उदास", "दुखी", "टेंशन", "परेशान", "अकेला", "मूड ऑफ", "बुरा लग"
+        )
+        private val HAPPY_WORDS = listOf(
+            "happy", "khush", "maza", "party", "awesome", "great", "pass ho", "जीत",
+            "badiya", "badhiya", "shaandar", "love you", "thank", "shukriya", "best friend",
+            "खुश", "मज़ा", "बढ़िया", "शानदार", "थैंक"
+        )
+        private val EXCITED_WORDS = listOf(
+            "wow", "amazing", "play", "song", "gana", "dance", "let's go", "rock",
+            "चलाओ", "गाना", "वाह"
+        )
+        private val TIRED_WORDS = listOf(
+            "tired", "sleep", "neend", "thak", "so jao", "good night", "aram", "rest",
+            "थक", "नींद", "गुड नाइट", "आराम"
+        )
+        private val CMD_WORDS = listOf(
+            "call", "open", "scroll", "torch", "volume", "alarm", "battery", "wifi", "bluetooth",
+            "कॉल", "खोलो", "अलार्म", "बैटरी"
+        )
+    }
+}
+
 data class MaxSettings(
-    val voicePitch: Float = 0.88f,
+    val voicePitch: Float = 0.90f,
     val voiceRate: Float = 1.05f,
     val selectedVoiceName: String = GeminiMaleVoice.ORUS.id,
     val languageMode: LanguageMode = LanguageMode.HINGLISH,
+    val personality: MaxPersonality = MaxPersonality.DOST,
+    val userNickname: String = "",
     val autoSpeakReplies: Boolean = true,
     val autoPlayFirstYouTubeResult: Boolean = true,
     val wakeWordEnabled: Boolean = false,

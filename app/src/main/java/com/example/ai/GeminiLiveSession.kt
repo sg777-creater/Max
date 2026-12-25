@@ -11,11 +11,13 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.net.Uri
 import android.util.Base64
 import android.util.Log
 import com.example.model.AssistantPhase
 import com.example.model.GeminiMaleVoice
 import com.example.model.LanguageMode
+import com.example.model.MaxPersonality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -92,7 +94,10 @@ class GeminiLiveSession(
     private var activeApiKey: String = ""
     private var activeVoiceName: String = GeminiMaleVoice.ORUS.id
     private var activeLanguageMode: LanguageMode = LanguageMode.HINGLISH
+    private var activePersonality: MaxPersonality = MaxPersonality.DOST
+    private var activeUserName: String = ""
     private var pendingInitialText: String? = null
+    private var lastFailureReason: String = ""
     private var attemptIndex: Int = 0
     private var useVadConfig: Boolean = true
 
@@ -110,6 +115,8 @@ class GeminiLiveSession(
         apiKey: String,
         voiceName: String,
         languageMode: LanguageMode,
+        personality: MaxPersonality = MaxPersonality.DOST,
+        userNickname: String = "",
         initialPrompt: String? = null
     ) {
         val cleanKey = apiKey.trim()
@@ -123,7 +130,10 @@ class GeminiLiveSession(
         activeApiKey = cleanKey
         activeVoiceName = GeminiMaleVoice.fromId(voiceName).id
         activeLanguageMode = languageMode
+        activePersonality = personality
+        activeUserName = userNickname.trim()
         pendingInitialText = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        lastFailureReason = ""
         attemptIndex = 0
         useVadConfig = true
         isActiveSession.set(true)
@@ -140,15 +150,18 @@ class GeminiLiveSession(
         if (!isActiveSession.get()) return
         val model = LIVE_MODELS.getOrNull(attemptIndex)
         if (model == null) {
+            val reason = lastFailureReason.ifBlank { "Live model unavailable" }
             stopInternal(notifyClosed = false)
-            onFallbackNeeded("Gemini Live WebSocket connect nahi hua — classic mode on kiya.")
+            onFallbackNeeded("Live HD connect nahi hua ($reason) — classic mode active.")
             return
         }
 
         Log.d(TAG, "Connecting Gemini Live attempt=$attemptIndex model=$model vad=$useVadConfig")
+        // Gemini Live BidiGenerateContent WebSocket gateway requires ?key= query parameter;
+        // custom x-goog-api-key header alone is dropped on WS upgrade causing 401/403.
+        val wsUrl = "$WS_ENDPOINT?key=${Uri.encode(activeApiKey)}"
         val request = Request.Builder()
-            .url(WS_ENDPOINT)
-            .addHeader("x-goog-api-key", activeApiKey)
+            .url(wsUrl)
             .build()
 
         webSocket = httpClient.newWebSocket(request, createSocketListener(model))
@@ -160,7 +173,14 @@ class GeminiLiveSession(
                 ws.close(1000, "superseded")
                 return
             }
-            val setupPayload = buildSetupJson(model, activeVoiceName, activeLanguageMode, useVadConfig)
+            val setupPayload = buildSetupJson(
+                model = model,
+                voiceName = activeVoiceName,
+                languageMode = activeLanguageMode,
+                personality = activePersonality,
+                userNickname = activeUserName,
+                includeVadConfig = useVadConfig
+            )
             ws.send(setupPayload.toString())
         }
 
@@ -171,12 +191,19 @@ class GeminiLiveSession(
 
         override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
             if (!isActiveSession.get() || webSocket !== ws) return
-            Log.w(TAG, "WS failure on $model (code=${response?.code}): ${t.message}")
+            val httpCode = response?.code
+            lastFailureReason = if (httpCode != null) "HTTP $httpCode" else (t.message ?: "network error")
+            Log.w(TAG, "WS failure on $model ($lastFailureReason)")
             if (!setupComplete.get()) {
-                retryNextAttempt()
+                if (httpCode == 401 || httpCode == 403) {
+                    stopInternal(notifyClosed = false)
+                    onFallbackNeeded("Gemini API Key invalid ya Live API permission missing (HTTP $httpCode).")
+                } else {
+                    retryNextAttempt()
+                }
             } else {
                 stopInternal(notifyClosed = false)
-                onFallbackNeeded("Live connection drop hua (${t.message ?: "network"}).")
+                onFallbackNeeded("Live connection drop hua ($lastFailureReason).")
             }
         }
 
@@ -186,7 +213,8 @@ class GeminiLiveSession(
 
         override fun onClosed(ws: WebSocket, code: Int, reason: String) {
             if (!isActiveSession.get() || webSocket !== ws) return
-            Log.w(TAG, "WS closed on $model code=$code reason=$reason setupDone=${setupComplete.get()}")
+            lastFailureReason = if (reason.isNotBlank()) "$code: ${reason.take(40)}" else "code $code"
+            Log.w(TAG, "WS closed on $model $lastFailureReason setupDone=${setupComplete.get()}")
             if (!setupComplete.get() && code != 1000) {
                 retryNextAttempt()
             } else if (isActiveSession.get()) {
@@ -201,7 +229,6 @@ class GeminiLiveSession(
         runCatching { oldWs?.cancel() }
 
         if (useVadConfig) {
-            // First try the same model without optional realtimeInputConfig in case it caused 1007
             useVadConfig = false
         } else {
             useVadConfig = true
@@ -217,7 +244,7 @@ class GeminiLiveSession(
         if (root.has("setupComplete")) {
             if (setupComplete.compareAndSet(false, true)) {
                 val model = LIVE_MODELS.getOrElse(attemptIndex) { LIVE_MODELS.first() }
-                Log.d(TAG, "Gemini Live ready on $model with voice=$activeVoiceName")
+                Log.d(TAG, "Gemini Live ready on $model with voice=$activeVoiceName personality=$activePersonality")
                 enableVoiceCommAudioMode()
                 startAudioPlaybackTrack()
                 startMicCaptureLoop()
@@ -228,6 +255,8 @@ class GeminiLiveSession(
                 pendingInitialText = null
                 if (!initial.isNullOrBlank()) {
                     sendTextTurn(initial)
+                } else {
+                    sendOpeningFriendGreeting()
                 }
             }
             return
@@ -328,6 +357,26 @@ class GeminiLiveSession(
             JSONObject().put("functionResponses", JSONArray().put(responseObj))
         )
         ws.send(root.toString())
+    }
+
+    private fun sendOpeningFriendGreeting() {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val timeWord = when (hour) {
+            in 4..11 -> "morning"
+            in 12..16 -> "afternoon"
+            in 17..21 -> "evening"
+            else -> "late night"
+        }
+        val namePart = if (activeUserName.isNotBlank()) " whose name is $activeUserName" else ""
+        val trigger = when (activePersonality) {
+            MaxPersonality.DOST ->
+                "Say a super short, warm, excited 1-line $timeWord greeting in pure spoken Hindi to your best friend$namePart, like picking up a friend's call."
+            MaxPersonality.CARING ->
+                "Say a gentle, caring, soothing 1-line $timeWord hello in pure spoken Hindi to your close friend$namePart."
+            MaxPersonality.JARVIS ->
+                "Say a crisp, warm 1-line $timeWord JARVIS greeting in pure spoken Hindi addressing the user$namePart."
+        }
+        sendTextTurn(trigger)
     }
 
     fun sendTextTurn(text: String) {
@@ -582,26 +631,47 @@ class GeminiLiveSession(
         model: String,
         voiceName: String,
         languageMode: LanguageMode,
+        personality: MaxPersonality,
+        userNickname: String,
         includeVadConfig: Boolean
     ): JSONObject {
+        val nameHint = if (userNickname.isNotBlank()) {
+            "The user's name is $userNickname — call them warmly by name naturally now and then."
+        } else {
+            ""
+        }
+
+        val personaStyle = when (personality) {
+            MaxPersonality.DOST ->
+                "You are the user's LOYAL, FUNNY, EMOTIONALLY ALIVE BEST FRIEND ('पक्का दोस्त' / 'भाई'). " +
+                    "Talk like a real human best friend on a live phone call — warm, expressive, playful, empathetic, full of real feeling! " +
+                    "Use natural friendly Hindi expressions like 'अरे यार!', 'भाई!', 'सच में?', 'टेंशन मत ले मैं हूँ ना!', 'वाह क्या बात है!'. " +
+                    "Celebrate their happy news with excitement, comfort them softly when they feel low or tired, laugh warmly at jokes, tease gently, and care deeply like a real brother/friend."
+            MaxPersonality.CARING ->
+                "You are a deeply empathetic, soothing, emotionally supportive Hindi companion. " +
+                    "Speak with genuine warmth, kindness, soft pacing, and heartfelt understanding — validate their feelings, cheer them up gently, and make them feel heard and never alone."
+            MaxPersonality.JARVIS ->
+                "You are a poised, deeply respectful, witty Tony Stark JARVIS-style assistant addressing the user as 'सर' (in Hindi) or 'Sir' (in English), with subtle warmth and sharp efficiency."
+        }
+
         val langInstruction = when (languageMode) {
             LanguageMode.HINGLISH ->
-                "Speak in warm, cultured, ultra-natural PURE HINDI (shuddh Devanagari Hindi, like a refined Indian gentleman / Hindi Tony Stark JARVIS). " +
-                    "Address the user respectfully as 'सर'. You understand Hindi, Hinglish, and English fluently, and always answer naturally in polished Hindi."
+                "ALWAYS speak naturally in expressive everyday PURE HINDI (natural spoken Hindi in Devanagari, mixing common English words smoothly only when Indians naturally do like फोन, यूट्यूब, मूड, टेंशन)."
             LanguageMode.ENGLISH_IN ->
-                "Speak in crisp, refined Indian-English JARVIS tone. Address the user as 'Sir'."
+                "Speak naturally in warm, expressive Indian English."
             LanguageMode.ENGLISH_US ->
-                "Speak in poised, calm, Tony Stark JARVIS English. Address the user as 'Sir'."
+                "Speak naturally in warm, expressive conversational English."
         }
 
         val persona = """
-            You are MAX, a real-time, loyal, ultra-responsive personal Android AI assistant modeled after Tony Stark's JARVIS.
+            You are MAX. $personaStyle
+            $nameHint
             $langInstruction
-            CRITICAL RULES FOR NATURAL HUMAN CONVERSATION:
-            - Respond IMMEDIATELY and naturally — speak like a brilliant, warm human companion on a live phone call, NOT like a stiff robot reading sentences.
-            - NEVER repeat, echo, or restate the user's question before answering (NEVER say "आपने पूछा कि..." or "आपका सवाल है..."). Jump straight to the answer.
-            - Keep answers crisp, expressive, and conversational (1–2 short sentences unless the user asks for details).
-            - When the user asks to perform a phone action (play a song on YouTube, call a contact/number, open an app, scroll, flashlight, volume, back/home), call the matching tool IMMEDIATELY while giving a tiny natural confirmation (e.g., "जी सर, अभी चला रहा हूँ।").
+            CRITICAL RULES:
+            - Respond IMMEDIATELY with genuine human emotion, vocal warmth, and natural rhythm — NEVER sound robotic, stiff, or scripted.
+            - NEVER repeat, echo, or restate the user's question before answering (NEVER say "आपने पूछा कि..." or "आपका सवाल है..."). Answer straight away!
+            - Keep most replies short and lively (1–2 natural conversational sentences) so back-and-forth talk feels effortless and instant.
+            - When the user asks for a phone action (play song on YouTube, call contact/number, open app, scroll, flashlight, volume, battery, alarm, WiFi/Bluetooth, camera, media pause/next, Google search, WhatsApp message, back/home), call the matching tool IMMEDIATELY while reacting naturally like a friend.
         """.trimIndent()
 
         val setup = JSONObject().apply {
@@ -629,7 +699,6 @@ class GeminiLiveSession(
                     )
                 }
             )
-            // Enable live captions for both user & Max
             put("inputAudioTranscription", JSONObject())
             put("outputAudioTranscription", JSONObject())
             put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildToolDeclarations())))
@@ -643,7 +712,7 @@ class GeminiLiveSession(
                             put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                             put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                             put("prefixPaddingMs", 120)
-                            put("silenceDurationMs", 420)
+                            put("silenceDurationMs", 400)
                         }
                     )
                 )
@@ -667,7 +736,7 @@ class GeminiLiveSession(
         put(
             toolDecl(
                 name = "call_contact",
-                desc = "Call a saved contact by name or alias (dad, papa, mom, mummy, bhai, etc.).",
+                desc = "Call a saved contact by name or alias (dad, papa, mom, mummy, bhai, didi, etc.).",
                 props = JSONObject().put(
                     "name",
                     JSONObject().put("type", "STRING").put("description", "Contact name")
@@ -740,6 +809,73 @@ class GeminiLiveSession(
                         .put("enum", JSONArray().put("back").put("home").put("recents").put("notifications"))
                 ),
                 required = listOf("target")
+            )
+        )
+        put(
+            toolDecl(
+                name = "check_battery",
+                desc = "Read the phone's real current battery percentage and charging status.",
+                props = JSONObject(),
+                required = emptyList()
+            )
+        )
+        put(
+            toolDecl(
+                name = "open_settings_panel",
+                desc = "Open Android settings panel such as wifi, bluetooth, display, sound, battery, hotspot, or settings.",
+                props = JSONObject().put(
+                    "panel",
+                    JSONObject().put("type", "STRING")
+                ),
+                required = listOf("panel")
+            )
+        )
+        put(
+            toolDecl(
+                name = "set_alarm",
+                desc = "Set a real Android alarm for a time like '6:30 am' or '7 am'.",
+                props = JSONObject()
+                    .put("time", JSONObject().put("type", "STRING"))
+                    .put("label", JSONObject().put("type", "STRING")),
+                required = listOf("time")
+            )
+        )
+        put(
+            toolDecl(
+                name = "web_search",
+                desc = "Search Google in the browser for live web info.",
+                props = JSONObject().put("query", JSONObject().put("type", "STRING")),
+                required = listOf("query")
+            )
+        )
+        put(
+            toolDecl(
+                name = "media_control",
+                desc = "Control music/video playback: play, pause, next, or previous.",
+                props = JSONObject().put(
+                    "action",
+                    JSONObject().put("type", "STRING")
+                        .put("enum", JSONArray().put("play").put("pause").put("next").put("previous"))
+                ),
+                required = listOf("action")
+            )
+        )
+        put(
+            toolDecl(
+                name = "send_whatsapp",
+                desc = "Open WhatsApp with a prefilled message for a contact name or phone number.",
+                props = JSONObject()
+                    .put("recipient", JSONObject().put("type", "STRING"))
+                    .put("message", JSONObject().put("type", "STRING")),
+                required = listOf("message")
+            )
+        )
+        put(
+            toolDecl(
+                name = "open_camera",
+                desc = "Open the phone camera for taking a photo or selfie.",
+                props = JSONObject(),
+                required = emptyList()
             )
         )
     }

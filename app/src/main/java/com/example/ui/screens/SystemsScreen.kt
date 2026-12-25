@@ -37,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
+import com.example.model.MaxPersonality
 import com.example.ui.components.AiBrainCard
 import com.example.viewmodel.MaxUiState
 
@@ -64,6 +66,8 @@ fun SystemsScreen(
     onWakeSensitivityChange: (Boolean) -> Unit,
     onLiveConversationChange: (Boolean) -> Unit,
     onLanguageSelected: (LanguageMode) -> Unit,
+    onPersonalitySelected: (MaxPersonality) -> Unit,
+    onNicknameChange: (String) -> Unit,
     onPitchChange: (Float) -> Unit,
     onRateChange: (Float) -> Unit,
     onVoiceSelected: (String) -> Unit,
@@ -167,6 +171,56 @@ fun SystemsScreen(
                             granted = state.status.hasNotificationPermission,
                             onClick = onRequestNotifications,
                             testTag = "system_notifications_row"
+                        )
+                    }
+                }
+            }
+
+            // Companion Personality & Name Card
+            item {
+                Surface(
+                    color = colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.4f)),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "COMPANION PERSONALITY",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = state.settings.personality.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(MaxPersonality.entries) { mode ->
+                                FilterChip(
+                                    selected = state.settings.personality == mode,
+                                    onClick = { onPersonalitySelected(mode) },
+                                    label = { Text(mode.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colorScheme.primaryContainer,
+                                        selectedLabelColor = colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("personality_chip_${mode.name}")
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = state.settings.userNickname,
+                            onValueChange = onNicknameChange,
+                            label = { Text("Aapka Naam (Max isi naam se bulayega)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_nickname_input")
                         )
                     }
                 }

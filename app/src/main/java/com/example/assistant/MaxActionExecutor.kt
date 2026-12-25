@@ -4,14 +4,21 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
+import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.model.ActionExecutionResult
 import com.example.model.MaxActionCommand
@@ -51,6 +58,13 @@ class MaxActionExecutor(private val context: Context) {
                 MaxActionType.VOLUME_MUTE -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, "Volume mute toggled")
                 MaxActionType.ANALYZE_SCREEN -> ActionExecutionResult("Screen scan requested", true)
                 MaxActionType.START_LIVE_TYPING -> ActionExecutionResult("Live dictation mode armed", true)
+                MaxActionType.CHECK_BATTERY -> checkBatteryStatus()
+                MaxActionType.OPEN_SETTINGS_PANEL -> openSettingsPanel(command.target)
+                MaxActionType.SET_ALARM -> setAlarm(command.target, command.extra)
+                MaxActionType.WEB_SEARCH -> webSearch(command.target)
+                MaxActionType.MEDIA_CONTROL -> controlMedia(command.target)
+                MaxActionType.SEND_WHATSAPP -> sendWhatsAppMessage(command.target, command.extra)
+                MaxActionType.OPEN_CAMERA -> openCamera()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Action failed: ${command.type}", e)
@@ -373,6 +387,164 @@ class MaxActionExecutor(private val context: Context) {
         return ActionExecutionResult(successLabel, true)
     }
 
+    private fun checkBatteryStatus(): ActionExecutionResult {
+        val statusIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = statusIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = statusIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val status = statusIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        if (level < 0 || scale <= 0) {
+            return ActionExecutionResult("Battery level read nahi ho paya.", false)
+        }
+        val pct = (level * 100) / scale
+        val state = if (isCharging) "charging par hai" else "discharging"
+        return ActionExecutionResult("Battery $pct% hai ($state)", true)
+    }
+
+    private fun openSettingsPanel(panel: String): ActionExecutionResult {
+        val action = when (panel.trim().lowercase()) {
+            "wifi", "internet", "network" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display", "brightness", "screen" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "audio", "ringtone" -> Settings.ACTION_SOUND_SETTINGS
+            "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "hotspot" -> "android.settings.TETHER_SETTINGS"
+            else -> Settings.ACTION_SETTINGS
+        }
+        val launched = runCatching {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrElse {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        }
+        return ActionExecutionResult(
+            if (launched) "Opened ${panel.ifBlank { "Settings" }}" else "Could not open Settings",
+            launched
+        )
+    }
+
+    private fun setAlarm(timeSpec: String, label: String): ActionExecutionResult {
+        val parsed = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|subah|shaam|raat|baje)?", RegexOption.IGNORE_CASE)
+            .find(timeSpec.trim())
+        var hour = parsed?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 7
+        val minute = parsed?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        val meridiem = parsed?.groupValues?.getOrNull(3)?.lowercase().orEmpty()
+        if ((meridiem == "pm" || meridiem == "shaam" || meridiem == "raat") && hour in 1..11) {
+            hour += 12
+        } else if ((meridiem == "am" || meridiem == "subah") && hour == 12) {
+            hour = 0
+        }
+        hour = hour.coerceIn(0, 23)
+        val safeMin = minute.coerceIn(0, 59)
+
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, safeMin)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Max Alarm" })
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        val formatted = String.format("%02d:%02d", hour, safeMin)
+        return ActionExecutionResult(
+            if (ok) "Alarm set screen opened for $formatted" else "Clock app alarm support unavailable",
+            ok
+        )
+    }
+
+    private fun webSearch(query: String): ActionExecutionResult {
+        val clean = query.trim()
+        if (clean.isEmpty()) return ActionExecutionResult("Search query missing.", false)
+        val url = "https://www.google.com/search?q=${Uri.encode(clean)}"
+        val ok = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+        return ActionExecutionResult(if (ok) "Searching \"$clean\"" else "Browser open nahi hua", ok)
+    }
+
+    private fun controlMedia(command: String): ActionExecutionResult {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return ActionExecutionResult("Audio manager unavailable.", false)
+        val keyCode = when (command.trim().lowercase()) {
+            "next", "agla", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "pichla" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "pause", "stop", "roko" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "play", "resume", "chalao" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        return ActionExecutionResult("Media: ${command.ifBlank { "play/pause" }}", true)
+    }
+
+    private fun sendWhatsAppMessage(contactOrNumber: String, message: String): ActionExecutionResult {
+        val cleanTarget = contactOrNumber.trim()
+        val digits = cleanTarget.filter { it.isDigit() }
+        val text = message.trim()
+        val launched = if (digits.length >= 10) {
+            val formatted = if (digits.length == 10) "91$digits" else digits
+            val uri = Uri.parse("https://wa.me/$formatted?text=${Uri.encode(text)}")
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        } else {
+            // Try looking up contact phone number first
+            val resolved = if (cleanTarget.isNotEmpty() &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+            ) {
+                lookupContactPhone(cleanTarget)
+            } else {
+                null
+            }
+            val phoneDigits = resolved?.filter { it.isDigit() }.orEmpty()
+            if (phoneDigits.length >= 10) {
+                val formatted = if (phoneDigits.length == 10) "91$phoneDigits" else phoneDigits
+                val uri = Uri.parse("https://wa.me/$formatted?text=${Uri.encode(text)}")
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }.getOrDefault(false)
+            } else {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage("com.whatsapp")
+                    putExtra(Intent.EXTRA_TEXT, text.ifEmpty { "Hi!" })
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching {
+                    context.startActivity(shareIntent)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+        return ActionExecutionResult(
+            if (launched) "Opened WhatsApp message" else "WhatsApp open nahi hua",
+            launched
+        )
+    }
+
+    private fun openCamera(): ActionExecutionResult {
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        return ActionExecutionResult(if (ok) "Camera opened" else "Camera open nahi hua", ok)
+    }
+
     private companion object {
         const val TAG = "MaxActionExecutor"
 
@@ -382,7 +554,9 @@ class MaxActionExecutor(private val context: Context) {
             "chrome" to "com.android.chrome",
             "spotify" to "com.spotify.music",
             "instagram" to "com.instagram.android",
-            "maps" to "com.google.android.apps.maps"
+            "maps" to "com.google.android.apps.maps",
+            "camera" to "com.android.camera",
+            "settings" to "com.android.settings"
         )
     }
 }
