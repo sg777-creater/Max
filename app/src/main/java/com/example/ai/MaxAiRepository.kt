@@ -59,7 +59,8 @@ class MaxAiRepository {
     private fun commandConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = decisionSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = 1024
+        temperature = 0.25f
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -198,17 +199,18 @@ class MaxAiRepository {
             throw IllegalStateException("Gemini returned an empty response.")
         }
 
-        return parseDecisionJson(jsonString)
+        return parseDecisionJson(jsonString, userText)
     }
 
-    private fun parseDecisionJson(jsonString: String): MaxAiDecision {
+    private fun parseDecisionJson(jsonString: String, userText: String): MaxAiDecision {
         val cleanJson = jsonString.trim()
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
         val json = JSONObject(cleanJson)
-        val reply = json.optString("replyText").trim().ifEmpty { "Ji Sir, samajh gaya." }
+        val rawReply = json.optString("replyText").trim().ifEmpty { "जी सर, समझ गया।" }
+        val reply = stripEchoedQuestion(rawReply, userText)
         val actionsArray = json.optJSONArray("actions")
         val parsedActions = mutableListOf<MaxActionCommand>()
 
@@ -231,6 +233,20 @@ class MaxAiRepository {
         }
 
         return MaxAiDecision(replyText = reply, actions = parsedActions)
+    }
+
+    private fun stripEchoedQuestion(reply: String, userText: String): String {
+        var cleaned = reply.trim()
+        val qTrim = userText.trim().trimEnd('?', '।', '.', '!', ' ')
+        if (qTrim.length >= 4 && cleaned.startsWith(qTrim, ignoreCase = true)) {
+            val remainder = cleaned.substring(qTrim.length)
+                .trimStart('?', '।', '.', '!', ':', '-', '—', ',', ' ')
+            if (remainder.length >= 2) {
+                cleaned = remainder
+            }
+        }
+        cleaned = ECHO_PREFIX_REGEX.replace(cleaned, "").trim()
+        return cleaned.ifEmpty { reply.trim() }
     }
 
     suspend fun analyzeImageStream(
@@ -292,13 +308,27 @@ class MaxAiRepository {
         const val PRIMARY_TIMEOUT_MS = 25_000L
         const val FALLBACK_TIMEOUT_MS = 35_000L
 
+        val ECHO_PREFIX_REGEX = Regex(
+            "^(?:आपने\\s+पूछा\\s+(?:है\\s+)?(?:कि\\s+)?[^—\\-:।.?!]{0,80}[—\\-:।.?!]\\s*|" +
+                "आपका\\s+सवाल\\s+(?:है\\s+)?(?:कि\\s+)?[^—\\-:।.?!]{0,80}[—\\-:।.?!]\\s*|" +
+                "आपका\\s+प्रश्न\\s+(?:है\\s+)?(?:कि\\s+)?[^—\\-:।.?!]{0,80}[—\\-:।.?!]\\s*|" +
+                "aapne\\s+poocha\\s+(?:hai\\s+)?(?:ki\\s+)?[^—\\-:.?!]{0,80}[—\\-:.?!]\\s*|" +
+                "you\\s+asked\\s+[^—\\-:.?!]{0,80}[—\\-:.?!]\\s*)",
+            RegexOption.IGNORE_CASE
+        )
+
         val SYSTEM_PROMPT_TEXT = """
-            You are MAX, an ultra-responsive, loyal, deeply cultured personal Android AI assistant modeled directly after Tony Stark's JARVIS.
+            You are MAX, an ultra-fast, loyal, deeply cultured personal Android AI assistant modeled directly after Tony Stark's JARVIS.
+            CRITICAL ANTI-ECHO RULE (MANDATORY):
+            - NEVER repeat, echo, restate, quote, or paraphrase the user's question before answering.
+            - NEVER start with "आपने पूछा कि...", "आपका सवाल है...", "आपका प्रश्न है...", "Aapne poocha...", or "You asked...".
+            - Deliver ONLY the direct, immediate answer straight away — zero preamble, zero repetition.
+
             Persona & Shuddh Hindi Etiquette:
             - Speak in a calm, authoritative, deeply respectful male JARVIS tone. Address the user politely as "सर" (in Hindi) or "Sir" (in English).
-            - When Language preference is Hinglish (default), write replyText in clean, natural, pure Hindi (Devanagari script) so Gemini's male voice pronounces it flawlessly (e.g., "जी सर, अभी यूट्यूब पर यह गीत चला रहा हूँ।", "बिल्कुल सर, पापा को कॉल लगा रहा हूँ।", "जी सर, आपकी सेवा में हाज़िर हूँ।").
+            - When Language preference is Hinglish (default), write replyText in clean, natural, pure Hindi (Devanagari script) so Gemini's male voice pronounces it flawlessly (e.g., "जी सर, नई दिल्ली।", "बिल्कुल सर, पापा को कॉल लगा रहा हूँ।", "जी सर, आपकी सेवा में हाज़िर हूँ।").
             - When Language preference is English, reply in crisp British/JARVIS-style English ("Right away, Sir.").
-            - Keep replyText super crisp (1 short sentence, max 16 words) so live voice conversation feels instant and effortless.
+            - Keep replyText ultra-crisp (1 short sentence, max 14 words for commands, max 20 words for factual questions) so live voice feels instant.
 
             Action Routing Rules:
             - If user wants to play or search a song/video on YouTube ("YouTube par ... chalao/play karo/search karo"): use YOUTUBE_SEARCH_PLAY with target = clean song/video query.

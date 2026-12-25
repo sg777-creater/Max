@@ -54,18 +54,33 @@ object DirectGeminiApiClient {
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("responseSchema", buildDecisionSchemaJson())
-                    put("maxOutputTokens", 1024)
-                    put("temperature", 0.35)
+                    put("maxOutputTokens", 384)
+                    put("temperature", 0.25)
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
                 }
             )
         }
 
-        val text = callWithFallback(
-            apiKey = apiKey,
-            primaryModel = FAST_MODEL,
-            fallbackModel = VISION_MODEL,
-            payload = body
-        )
+        val text = try {
+            callWithFallback(
+                apiKey = apiKey,
+                primaryModel = FAST_MODEL,
+                fallbackModel = VISION_MODEL,
+                payload = body
+            )
+        } catch (e: HttpStatusException) {
+            if (e.code == 400 && e.message.orEmpty().contains("thinking", ignoreCase = true)) {
+                body.optJSONObject("generationConfig")?.remove("thinkingConfig")
+                callWithFallback(
+                    apiKey = apiKey,
+                    primaryModel = FAST_MODEL,
+                    fallbackModel = VISION_MODEL,
+                    payload = body
+                )
+            } else {
+                throw e
+            }
+        }
         if (text.isBlank()) {
             throw IllegalStateException("Gemini API ne khali response diya. Dobara try karein.")
         }

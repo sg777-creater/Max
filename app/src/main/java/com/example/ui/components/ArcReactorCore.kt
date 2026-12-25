@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -102,15 +101,6 @@ fun ArcReactorCore(
         ),
         label = "outer_rot"
     )
-    val innerRotation by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween((spinDuration * 0.72f).toInt().coerceAtLeast(1000), easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "inner_rot"
-    )
     val pulse by infiniteTransition.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.06f,
@@ -151,7 +141,6 @@ fun ArcReactorCore(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension / 2f
-            val levelBoost = smoothedLevel * baseRadius * 0.10f
 
             // Ambient radial reactor glow
             drawCircle(

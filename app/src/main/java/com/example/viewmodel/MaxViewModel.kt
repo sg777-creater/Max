@@ -442,7 +442,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (_uiState.value.isLiveChatActive) {
-            scheduleAutoRelisten(180L)
+            scheduleAutoRelisten(280L)
         } else {
             _uiState.update { state ->
                 val nextPhase = if (state.phase == AssistantPhase.SPEAKING) {
