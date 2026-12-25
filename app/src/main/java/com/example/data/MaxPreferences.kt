@@ -16,11 +16,14 @@ class MaxPreferences(context: Context) {
             ?: LanguageMode.HINGLISH
         return MaxSettings(
             voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 0.84f).coerceIn(0.55f, 1.35f),
-            voiceRate = prefs.getFloat(KEY_VOICE_RATE, 1.02f).coerceIn(0.65f, 1.5f),
+            voiceRate = prefs.getFloat(KEY_VOICE_RATE, 1.05f).coerceIn(0.65f, 1.5f),
             selectedVoiceName = prefs.getString(KEY_VOICE_NAME, "").orEmpty(),
             languageMode = lang,
             autoSpeakReplies = prefs.getBoolean(KEY_AUTO_SPEAK, true),
-            autoPlayFirstYouTubeResult = prefs.getBoolean(KEY_AUTO_PLAY_YT, true)
+            autoPlayFirstYouTubeResult = prefs.getBoolean(KEY_AUTO_PLAY_YT, true),
+            wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, false),
+            liveConversationEnabled = prefs.getBoolean(KEY_LIVE_CONV, true),
+            highWakeSensitivity = prefs.getBoolean(KEY_WAKE_HIGH_SENS, true)
         )
     }
 
@@ -32,6 +35,9 @@ class MaxPreferences(context: Context) {
             .putString(KEY_LANG_MODE, settings.languageMode.name)
             .putBoolean(KEY_AUTO_SPEAK, settings.autoSpeakReplies)
             .putBoolean(KEY_AUTO_PLAY_YT, settings.autoPlayFirstYouTubeResult)
+            .putBoolean(KEY_WAKE_WORD, settings.wakeWordEnabled)
+            .putBoolean(KEY_LIVE_CONV, settings.liveConversationEnabled)
+            .putBoolean(KEY_WAKE_HIGH_SENS, settings.highWakeSensitivity)
             .apply()
     }
 
@@ -43,5 +49,8 @@ class MaxPreferences(context: Context) {
         const val KEY_LANG_MODE = "language_mode"
         const val KEY_AUTO_SPEAK = "auto_speak"
         const val KEY_AUTO_PLAY_YT = "auto_play_yt"
+        const val KEY_WAKE_WORD = "wake_word_enabled"
+        const val KEY_LIVE_CONV = "live_conversation_enabled"
+        const val KEY_WAKE_HIGH_SENS = "wake_high_sensitivity"
     }
 }

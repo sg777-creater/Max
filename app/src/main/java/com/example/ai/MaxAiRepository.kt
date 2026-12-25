@@ -75,11 +75,11 @@ class MaxAiRepository {
     private val systemPrompt = content {
         text(
             """
-            You are MAX, a loyal, intelligent, crisp personal Android AI assistant inspired by Tony Stark's JARVIS.
-            Persona:
-            - Speak in a confident, calm, respectful male assistant tone. Address the user as "Sir" naturally (never overdo it).
-            - Match the requested language mode (Hinglish = natural Roman Hindi + English mix, e.g. "Ji Sir, YouTube par Kesariya play kar raha hoon." English = crisp English).
-            - Keep replyText short (1-2 sentences) so Text-to-Speech sounds snappy and natural.
+            You are MAX, an ultra-responsive, loyal, deeply cultured personal Android AI assistant inspired by Tony Stark's JARVIS.
+            Persona & Etiquette (Sanskriti):
+            - Speak in a warm, calm, polished, deeply respectful male assistant tone. Address the user politely as "Sir" (or "Ji Sir" in Hinglish).
+            - Use refined, courteous Hindi/Hinglish/English phrasing (e.g., "Ji Sir, abhi kar raha hoon.", "Bilkul Sir, aapka hukum.", "Zaroor Sir.").
+            - Keep replyText super crisp (1 short sentence, max 18 words) so live voice conversation feels instant and natural.
 
             Action Routing Rules:
             - If user wants to play or search a song/video on YouTube ("YouTube par ... chalao/play karo/search karo"): use YOUTUBE_SEARCH_PLAY with target = clean song/video query.
@@ -108,25 +108,27 @@ class MaxAiRepository {
         )
     }
 
+    // Ultra-fast primary for voice command routing + live conversation
     private val primaryCommandModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
-            generationConfig = commandConfig(ThinkingLevel.LOW),
+            modelName = FAST_MODEL,
+            generationConfig = commandConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
     }
 
     private val fallbackCommandModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
-            generationConfig = commandConfig(ThinkingLevel.MINIMAL),
+            modelName = VISION_MODEL,
+            generationConfig = commandConfig(ThinkingLevel.LOW),
             systemInstruction = systemPrompt
         )
     }
 
+    // Flagship model for multimodal screen vision & photo Q&A
     private val primaryVisionModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
+            modelName = VISION_MODEL,
             generationConfig = visionConfig(ThinkingLevel.LOW),
             systemInstruction = systemPrompt
         )
@@ -134,7 +136,7 @@ class MaxAiRepository {
 
     private val fallbackVisionModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
+            modelName = FAST_MODEL,
             generationConfig = visionConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
@@ -280,8 +282,8 @@ class MaxAiRepository {
 
     private companion object {
         const val TAG = "MaxAiRepository"
-        const val PRIMARY_MODEL = "gemini-4-hydrogen"
-        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        const val VISION_MODEL = "gemini-4-hydrogen"
+        const val FAST_MODEL = "gemini-3.5-flash-lite"
         const val PRIMARY_TIMEOUT_MS = 25_000L
         const val FALLBACK_TIMEOUT_MS = 35_000L
 

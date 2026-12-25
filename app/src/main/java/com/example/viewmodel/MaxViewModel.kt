@@ -14,7 +14,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.MaxAiRepository
+import com.example.ai.isFirebaseConfigured
 import com.example.assistant.MaxActionExecutor
+import com.example.assistant.MaxFastCommandRouter
 import com.example.assistant.MaxVoiceEngine
 import com.example.data.CommandLogEntity
 import com.example.data.MaxDatabase
@@ -23,15 +25,19 @@ import com.example.data.QuickMacroEntity
 import com.example.model.AssistantPhase
 import com.example.model.LanguageMode
 import com.example.model.MaxActionType
+import com.example.model.MaxAiDecision
 import com.example.model.MaxSettings
 import com.example.model.ScreenSnapshot
 import com.example.model.SystemStatus
 import com.example.model.VoiceOption
 import com.example.service.MaxAccessibilityService
 import com.example.service.MaxOverlayService
+import com.example.service.MaxWakeWordService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +57,7 @@ data class MaxUiState(
     val lastActionSucceeded: Boolean = true,
     val errorMessage: String? = null,
     val isLiveTypingMode: Boolean = false,
+    val isLiveChatActive: Boolean = false,
     val settings: MaxSettings = MaxSettings(),
     val status: SystemStatus = SystemStatus(),
     val availableVoices: List<VoiceOption> = emptyList(),
@@ -92,6 +99,8 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     val audioLevel: StateFlow<Float> = voiceEngine.audioLevel
 
     private val recentConversation = ArrayDeque<Pair<String, String>>()
+    private var autoRelistenJob: Job? = null
+    private var shouldEndLiveAfterSpeech = false
 
     init {
         voiceEngine.applySettings(_uiState.value.settings)
@@ -164,6 +173,14 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            MaxWakeWordService.isRunning.collect { running ->
+                _uiState.update { state ->
+                    state.copy(status = state.status.copy(isWakeWordRunning = running))
+                }
+            }
+        }
+
+        viewModelScope.launch {
             MaxAccessibilityService.latestSnapshot.collect { snapshot ->
                 _uiState.update { it.copy(screenSnapshot = snapshot) }
             }
@@ -197,17 +214,21 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasOverlay = Settings.canDrawOverlays(appContext)
         val hasAcc = MaxAccessibilityService.isConnected.value
+        val firebaseReady = isFirebaseConfigured(appContext)
+        val wakeRunning = MaxWakeWordService.isRunning.value
 
         _uiState.update { state ->
             state.copy(
                 status = state.status.copy(
+                    isFirebaseReady = firebaseReady,
                     hasMicPermission = hasMic,
                     hasCallPermission = hasCall,
                     hasContactsPermission = hasContacts,
                     hasNotificationPermission = hasNotif,
                     hasOverlayPermission = hasOverlay,
                     hasAccessibilityEnabled = hasAcc,
-                    isOverlayRunning = MaxOverlayService.isRunning.value
+                    isOverlayRunning = MaxOverlayService.isRunning.value,
+                    isWakeWordRunning = wakeRunning
                 )
             )
         }
@@ -217,15 +238,21 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(commandDraft = text) }
     }
 
-    fun toggleListening(liveTyping: Boolean = _uiState.value.isLiveTypingMode) {
+    fun toggleListening(
+        liveTyping: Boolean = _uiState.value.isLiveTypingMode,
+        keepLiveChat: Boolean = _uiState.value.settings.liveConversationEnabled && !liveTyping
+    ) {
+        autoRelistenJob?.cancel()
         if (voiceEngine.isListening.value) {
             voiceEngine.stopListening()
             _uiState.update {
                 it.copy(
                     phase = AssistantPhase.STANDBY,
-                    isLiveTypingMode = false
+                    isLiveTypingMode = false,
+                    isLiveChatActive = false
                 )
             }
+            MaxWakeWordService.setPaused(false)
             return
         }
 
@@ -239,15 +266,79 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        shouldEndLiveAfterSpeech = false
+        MaxWakeWordService.setPaused(true)
         _uiState.update {
             it.copy(
                 phase = if (liveTyping) AssistantPhase.DICTATING else AssistantPhase.LISTENING,
                 isLiveTypingMode = liveTyping,
+                isLiveChatActive = keepLiveChat,
                 liveTranscript = "",
                 errorMessage = null
             )
         }
         voiceEngine.startListening(_uiState.value.settings.languageMode.tag)
+    }
+
+    fun toggleLiveChat() {
+        val next = !_uiState.value.isLiveChatActive
+        if (next) {
+            shouldEndLiveAfterSpeech = false
+            _uiState.update { it.copy(isLiveChatActive = true, isLiveTypingMode = false) }
+            if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                toggleListening(liveTyping = false, keepLiveChat = true)
+            }
+        } else {
+            autoRelistenJob?.cancel()
+            voiceEngine.cancelListening()
+            voiceEngine.stopSpeaking()
+            _uiState.update {
+                it.copy(
+                    isLiveChatActive = false,
+                    phase = AssistantPhase.STANDBY
+                )
+            }
+            MaxWakeWordService.setPaused(false)
+        }
+    }
+
+    fun handleWakeWordTrigger(inlineCommand: String?) {
+        refreshSystemStatus()
+        autoRelistenJob?.cancel()
+        shouldEndLiveAfterSpeech = false
+        MaxWakeWordService.setPaused(true)
+
+        val cleanInline = inlineCommand?.trim().orEmpty()
+        if (cleanInline.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isLiveChatActive = _uiState.value.settings.liveConversationEnabled,
+                    isLiveTypingMode = false,
+                    errorMessage = null
+                )
+            }
+            submitCommand(cleanInline)
+        } else {
+            val greet = when (_uiState.value.settings.languageMode) {
+                LanguageMode.HINGLISH -> "Ji Sir, sun raha hoon."
+                LanguageMode.ENGLISH_IN -> "Yes Sir, listening."
+                LanguageMode.ENGLISH_US -> "Yes Sir, I am listening."
+            }
+            _uiState.update {
+                it.copy(
+                    isLiveChatActive = true,
+                    isLiveTypingMode = false,
+                    assistantReply = greet,
+                    errorMessage = null,
+                    phase = AssistantPhase.SPEAKING
+                )
+            }
+            if (_uiState.value.settings.autoSpeakReplies) {
+                voiceEngine.speak(greet)
+            } else {
+                scheduleAutoRelisten(150L)
+            }
+        }
     }
 
     fun toggleLiveTypingMode() {
@@ -262,11 +353,12 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } else {
-                toggleListening(liveTyping = true)
+                toggleListening(liveTyping = true, keepLiveChat = false)
             }
         } else if (voiceEngine.isListening.value) {
             voiceEngine.stopListening()
             _uiState.update { it.copy(phase = AssistantPhase.STANDBY) }
+            MaxWakeWordService.setPaused(false)
         }
     }
 
@@ -303,6 +395,8 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             saveLog(finalText, reply, "LIVE_TYPE", typedOk)
             if (_uiState.value.settings.autoSpeakReplies && typedOk) {
                 voiceEngine.speak("Type ho gaya, Sir.")
+            } else {
+                MaxWakeWordService.setPaused(false)
             }
             return
         }
@@ -312,38 +406,98 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSpeechError(message: String) {
+        // In live conversation mode, gently retry once on silence timeout before falling back
+        if (_uiState.value.isLiveChatActive && message.contains("sunayi", ignoreCase = true)) {
+            scheduleAutoRelisten(350L)
+            return
+        }
         _uiState.update {
             it.copy(
                 phase = AssistantPhase.ERROR,
                 isLiveTypingMode = false,
+                isLiveChatActive = false,
                 errorMessage = message
             )
         }
+        MaxWakeWordService.setPaused(false)
     }
 
     private fun handleSpeakingChanged(speaking: Boolean) {
-        _uiState.update { state ->
-            val nextPhase = when {
-                speaking -> AssistantPhase.SPEAKING
-                state.phase == AssistantPhase.SPEAKING -> AssistantPhase.STANDBY
-                else -> state.phase
+        if (speaking) {
+            MaxWakeWordService.setPaused(true)
+            _uiState.update { it.copy(phase = AssistantPhase.SPEAKING) }
+            return
+        }
+
+        if (shouldEndLiveAfterSpeech) {
+            shouldEndLiveAfterSpeech = false
+            _uiState.update {
+                it.copy(phase = AssistantPhase.STANDBY, isLiveChatActive = false)
             }
-            state.copy(phase = nextPhase)
+            MaxWakeWordService.setPaused(false)
+            return
+        }
+
+        if (_uiState.value.isLiveChatActive) {
+            scheduleAutoRelisten(300L)
+        } else {
+            _uiState.update { state ->
+                val nextPhase = if (state.phase == AssistantPhase.SPEAKING) {
+                    AssistantPhase.STANDBY
+                } else {
+                    state.phase
+                }
+                state.copy(phase = nextPhase)
+            }
+            MaxWakeWordService.setPaused(false)
+        }
+    }
+
+    private fun scheduleAutoRelisten(delayMs: Long) {
+        autoRelistenJob?.cancel()
+        autoRelistenJob = viewModelScope.launch {
+            delay(delayMs)
+            if (_uiState.value.isLiveChatActive && _uiState.value.status.hasMicPermission) {
+                MaxWakeWordService.setPaused(true)
+                _uiState.update {
+                    it.copy(
+                        phase = AssistantPhase.LISTENING,
+                        liveTranscript = "",
+                        errorMessage = null
+                    )
+                }
+                voiceEngine.startListening(_uiState.value.settings.languageMode.tag)
+            } else {
+                MaxWakeWordService.setPaused(false)
+            }
         }
     }
 
     fun stopSpeaking() {
+        autoRelistenJob?.cancel()
         voiceEngine.stopSpeaking()
+        if (_uiState.value.isLiveChatActive) {
+            _uiState.update { it.copy(isLiveChatActive = false, phase = AssistantPhase.STANDBY) }
+        }
+        MaxWakeWordService.setPaused(false)
     }
 
     fun submitCommand(rawInput: String) {
         val commandText = rawInput.trim()
         if (commandText.isEmpty()) return
 
-        voiceEngine.stopSpeaking()
+        autoRelistenJob?.cancel()
+        voiceEngine.stopSpeakingSilent()
+        MaxWakeWordService.setPaused(true)
+
+        val isExit = MaxFastCommandRouter.isExitPhrase(commandText)
+        if (isExit) {
+            shouldEndLiveAfterSpeech = true
+        }
+
         _uiState.update {
             it.copy(
-                phase = AssistantPhase.THINKING,
+                phase = AssistantPhase.EXECUTING,
                 lastUserCommand = commandText,
                 liveTranscript = commandText,
                 commandDraft = "",
@@ -352,6 +506,29 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            // FAST PATH (<5ms): Execute deterministic Hindi/Hinglish/English device commands immediately!
+            val instantDecision = MaxFastCommandRouter.tryRoute(commandText)
+            if (instantDecision != null) {
+                executeDecision(commandText, instantDecision, badgeOverride = if (isExit) "STANDBY" else "INSTANT")
+                return@launch
+            }
+
+            _uiState.update { it.copy(phase = AssistantPhase.THINKING) }
+
+            if (!isFirebaseConfigured(appContext)) {
+                val msg = "Firebase AI initialize nahi hua. Please check karein ki app/google-services.json APK build mein shaamil hai."
+                _uiState.update {
+                    it.copy(
+                        phase = AssistantPhase.ERROR,
+                        isLiveChatActive = false,
+                        errorMessage = msg,
+                        status = it.status.copy(isFirebaseReady = false)
+                    )
+                }
+                MaxWakeWordService.setPaused(false)
+                saveLog(commandText, msg, "FIREBASE_CONFIG", false)
+                return@launch
+            }
             try {
                 val snapshot = MaxAccessibilityService.instance?.captureSnapshot()
                     ?: ScreenSnapshot()
@@ -363,61 +540,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     recentContext = recentConversation.toList()
                 )
 
-                var finalReply = decision.replyText
-                var badge = decision.actions.firstOrNull()?.type?.name ?: "CHAT_ONLY"
-                var allSucceeded = true
-                val needsVision = decision.actions.any { it.type == MaxActionType.ANALYZE_SCREEN }
-                val needsLiveType = decision.actions.any { it.type == MaxActionType.START_LIVE_TYPING }
-
-                _uiState.update {
-                    it.copy(
-                        phase = AssistantPhase.EXECUTING,
-                        assistantReply = finalReply,
-                        lastActionBadge = badge
-                    )
-                }
-
-                if (needsVision) {
-                    analyzeActiveScreen(commandText)
-                    return@launch
-                }
-
-                val executionNotes = mutableListOf<String>()
-                for (action in decision.actions) {
-                    if (action.type == MaxActionType.CHAT_ONLY) continue
-                    val result = actionExecutor.execute(
-                        command = action,
-                        autoPlayYouTube = _uiState.value.settings.autoPlayFirstYouTubeResult
-                    )
-                    if (!result.succeeded) {
-                        allSucceeded = false
-                    }
-                    executionNotes.add(result.summary)
-                }
-
-                if (executionNotes.isNotEmpty() && !allSucceeded) {
-                    finalReply = "${decision.replyText}\n(${executionNotes.joinToString("; ")})"
-                }
-
-                rememberTurn(commandText, decision.replyText)
-                saveLog(commandText, finalReply, badge, allSucceeded)
-
-                _uiState.update {
-                    it.copy(
-                        phase = AssistantPhase.STANDBY,
-                        assistantReply = finalReply,
-                        lastActionBadge = if (badge == "CHAT_ONLY") "REPLY" else badge,
-                        lastActionSucceeded = allSucceeded
-                    )
-                }
-
-                if (_uiState.value.settings.autoSpeakReplies) {
-                    voiceEngine.speak(decision.replyText)
-                }
-
-                if (needsLiveType) {
-                    toggleLiveTypingMode()
-                }
+                executeDecision(commandText, decision, badgeOverride = null)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Command interpretation timed out", e)
                 val msg = "Max ka AI response timeout ho gaya. Dobara try karein."
@@ -446,6 +569,17 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     phase = AssistantPhase.ERROR,
                     errorMessage = "Screen Control enable karein taaki Max aapki screen dekh sake.",
                     showAccessibilityDisclosure = true
+                )
+            }
+            return
+        }
+        if (!isFirebaseConfigured(appContext)) {
+            _uiState.update {
+                it.copy(
+                    phase = AssistantPhase.ERROR,
+                    isAnalyzingVision = false,
+                    errorMessage = "Firebase AI initialize nahi hua. app/google-services.json APK build mein shaamil karein.",
+                    status = it.status.copy(isFirebaseReady = false)
                 )
             }
             return
@@ -531,6 +665,17 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun analyzePickedImage(uri: Uri, question: String = "Is image mein kya hai? Short mein batao.") {
+        if (!isFirebaseConfigured(appContext)) {
+            _uiState.update {
+                it.copy(
+                    phase = AssistantPhase.ERROR,
+                    isAnalyzingVision = false,
+                    errorMessage = "Firebase AI initialize nahi hua. app/google-services.json APK build mein shaamil karein.",
+                    status = it.status.copy(isFirebaseReady = false)
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 phase = AssistantPhase.THINKING,
@@ -648,10 +793,84 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun executeDecision(
+        commandText: String,
+        decision: MaxAiDecision,
+        badgeOverride: String?
+    ) {
+        var finalReply = decision.replyText
+        val rawBadge = badgeOverride ?: decision.actions.firstOrNull()?.type?.name ?: "CHAT_ONLY"
+        var allSucceeded = true
+        val needsVision = decision.actions.any { it.type == MaxActionType.ANALYZE_SCREEN }
+        val needsLiveType = decision.actions.any { it.type == MaxActionType.START_LIVE_TYPING }
+
+        _uiState.update {
+            it.copy(
+                phase = AssistantPhase.EXECUTING,
+                assistantReply = finalReply,
+                lastActionBadge = rawBadge
+            )
+        }
+
+        if (needsVision) {
+            analyzeActiveScreen(commandText)
+            return
+        }
+
+        val executionNotes = mutableListOf<String>()
+        for (action in decision.actions) {
+            if (action.type == MaxActionType.CHAT_ONLY) continue
+            val result = actionExecutor.execute(
+                command = action,
+                autoPlayYouTube = _uiState.value.settings.autoPlayFirstYouTubeResult
+            )
+            if (!result.succeeded) {
+                allSucceeded = false
+            }
+            executionNotes.add(result.summary)
+        }
+
+        if (executionNotes.isNotEmpty() && !allSucceeded) {
+            finalReply = "${decision.replyText}\n(${executionNotes.joinToString("; ")})"
+        }
+
+        rememberTurn(commandText, decision.replyText)
+        saveLog(commandText, finalReply, rawBadge, allSucceeded)
+
+        _uiState.update {
+            it.copy(
+                phase = AssistantPhase.STANDBY,
+                assistantReply = finalReply,
+                lastActionBadge = if (rawBadge == "CHAT_ONLY") "REPLY" else rawBadge,
+                lastActionSucceeded = allSucceeded
+            )
+        }
+
+        if (_uiState.value.settings.autoSpeakReplies) {
+            voiceEngine.speak(decision.replyText)
+        } else if (shouldEndLiveAfterSpeech) {
+            shouldEndLiveAfterSpeech = false
+            _uiState.update { it.copy(isLiveChatActive = false) }
+            MaxWakeWordService.setPaused(false)
+        } else if (_uiState.value.isLiveChatActive) {
+            scheduleAutoRelisten(300L)
+        } else {
+            MaxWakeWordService.setPaused(false)
+        }
+
+        if (needsLiveType) {
+            toggleLiveTypingMode()
+        }
+    }
+
     fun updateSettings(transform: (MaxSettings) -> MaxSettings) {
         val updated = transform(_uiState.value.settings)
         prefs.save(updated)
         voiceEngine.applySettings(updated)
+        MaxWakeWordService.updateConfig(
+            highSensitivity = updated.highWakeSensitivity,
+            languageTag = updated.languageMode.tag
+        )
         _uiState.update { it.copy(settings = updated) }
     }
 
@@ -695,6 +914,29 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setOverlayDisclosureVisible(visible: Boolean) {
         _uiState.update { it.copy(showOverlayDisclosure = visible) }
+    }
+
+    fun toggleWakeWord(enable: Boolean) {
+        updateSettings { it.copy(wakeWordEnabled = enable) }
+        val serviceIntent = Intent(appContext, MaxWakeWordService::class.java).apply {
+            putExtra(MaxWakeWordService.EXTRA_HIGH_SENSITIVITY, _uiState.value.settings.highWakeSensitivity)
+            putExtra(MaxWakeWordService.EXTRA_LANGUAGE_TAG, _uiState.value.settings.languageMode.tag)
+        }
+        if (enable) {
+            if (!_uiState.value.status.hasMicPermission) {
+                _uiState.update {
+                    it.copy(
+                        phase = AssistantPhase.ERROR,
+                        errorMessage = "Wake Word ke liye Microphone permission zaroori hai."
+                    )
+                }
+                return
+            }
+            ContextCompat.startForegroundService(appContext, serviceIntent)
+        } else {
+            appContext.stopService(serviceIntent)
+        }
+        refreshSystemStatus()
     }
 
     fun toggleFloatingOverlay(enable: Boolean) {
@@ -749,6 +991,8 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        autoRelistenJob?.cancel()
+        MaxWakeWordService.setPaused(false)
         voiceEngine.release()
     }
 

@@ -77,6 +77,7 @@ data class VoiceOption(
 )
 
 data class SystemStatus(
+    val isFirebaseReady: Boolean = false,
     val hasMicPermission: Boolean = false,
     val hasCallPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
@@ -84,6 +85,7 @@ data class SystemStatus(
     val hasAccessibilityEnabled: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val isOverlayRunning: Boolean = false,
+    val isWakeWordRunning: Boolean = false,
     val isTtsReady: Boolean = false,
     val activeVoiceName: String = "",
     val activeVoiceLocale: String = ""
@@ -97,9 +99,12 @@ enum class LanguageMode(val tag: String, val label: String) {
 
 data class MaxSettings(
     val voicePitch: Float = 0.84f,
-    val voiceRate: Float = 1.02f,
+    val voiceRate: Float = 1.05f,
     val selectedVoiceName: String = "",
     val languageMode: LanguageMode = LanguageMode.HINGLISH,
     val autoSpeakReplies: Boolean = true,
-    val autoPlayFirstYouTubeResult: Boolean = true
+    val autoPlayFirstYouTubeResult: Boolean = true,
+    val wakeWordEnabled: Boolean = false,
+    val liveConversationEnabled: Boolean = true,
+    val highWakeSensitivity: Boolean = true
 )

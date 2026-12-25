@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.model.AssistantPhase
 import com.example.service.MaxOverlayService
+import com.example.service.MaxWakeWordService
 import com.example.ui.components.AccessibilityDisclosureDialog
 import com.example.ui.components.OverlayDisclosureDialog
 import com.example.ui.screens.ConsoleScreen
@@ -103,20 +104,35 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (intent?.getBooleanExtra(MaxOverlayService.EXTRA_AUTO_LISTEN, false) == true) {
-            window.decorView.post {
-                viewModel.refreshSystemStatus()
-                viewModel.toggleListening()
-            }
-        }
+        handleIncomingIntent(intent, isLaunch = true)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(MaxOverlayService.EXTRA_AUTO_LISTEN, false)) {
-            viewModel.refreshSystemStatus()
-            viewModel.toggleListening()
+        handleIncomingIntent(intent, isLaunch = false)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, isLaunch: Boolean) {
+        if (intent == null) return
+        val fromWake = intent.getBooleanExtra(MaxWakeWordService.EXTRA_WAKE_TRIGGERED, false)
+        val inlineCmd = intent.getStringExtra(MaxWakeWordService.EXTRA_INLINE_COMMAND)
+        val fromOverlay = intent.getBooleanExtra(MaxOverlayService.EXTRA_AUTO_LISTEN, false)
+
+        val runBlock = {
+            when {
+                fromWake -> viewModel.handleWakeWordTrigger(inlineCmd)
+                fromOverlay -> {
+                    viewModel.refreshSystemStatus()
+                    viewModel.toggleListening(liveTyping = false, keepLiveChat = true)
+                }
+            }
+        }
+
+        if (isLaunch) {
+            window.decorView.post { runBlock() }
+        } else {
+            runBlock()
         }
     }
 
@@ -124,6 +140,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSystemStatus()
         viewModel.refreshSnapshotNow()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Hand microphone right back to background Hey Max wake-word listener when leaving app
+        if (viewModel.uiState.value.status.isWakeWordRunning) {
+            MaxWakeWordService.setPaused(false)
+        }
     }
 
     private fun openAccessibilitySettings() {
@@ -260,6 +284,20 @@ private fun MaxAppRoot(
                             viewModel.toggleLiveTypingMode()
                         }
                     },
+                    onLiveChatToggle = {
+                        if (!state.status.hasMicPermission) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.toggleLiveChat()
+                        }
+                    },
+                    onWakeWordToggle = {
+                        if (!state.status.hasMicPermission) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.toggleWakeWord(!state.status.isWakeWordRunning)
+                        }
+                    },
                     onCommandDraftChange = viewModel::updateCommandDraft,
                     onSubmitCommand = viewModel::submitCommand,
                     onQuickAction = viewModel::executeDirectAction,
@@ -313,6 +351,19 @@ private fun MaxAppRoot(
                         viewModel.setAccessibilityDisclosureVisible(true)
                     },
                     onToggleOverlay = viewModel::toggleFloatingOverlay,
+                    onToggleWakeWord = { enabled ->
+                        if (enabled && !state.status.hasMicPermission) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.toggleWakeWord(enabled)
+                        }
+                    },
+                    onWakeSensitivityChange = { high ->
+                        viewModel.updateSettings { it.copy(highWakeSensitivity = high) }
+                    },
+                    onLiveConversationChange = { enabled ->
+                        viewModel.updateSettings { it.copy(liveConversationEnabled = enabled) }
+                    },
                     onLanguageSelected = { mode ->
                         viewModel.updateSettings { it.copy(languageMode = mode) }
                     },

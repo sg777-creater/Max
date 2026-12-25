@@ -34,6 +34,10 @@ class MaxVoiceEngine(
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var currentSettings: MaxSettings = MaxSettings()
+    private var pendingStartRunnable: Runnable? = null
+    private var activeLanguageTag: String = "hi-IN"
+    private var clientRetryDone: Boolean = false
+    private var useDefaultLocaleFallback: Boolean = false
 
     private val _isTtsReady = MutableStateFlow(false)
     val isTtsReady: StateFlow<Boolean> = _isTtsReady.asStateFlow()
@@ -236,58 +240,93 @@ class MaxVoiceEngine(
         engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
     }
 
-    fun stopSpeaking() {
+    /**
+     * Stops TTS without triggering onSpeakingStateChanged(false),
+     * preventing recursive auto-relisten races when switching to listening or executing.
+     */
+    fun stopSpeakingSilent() {
         tts?.stop()
         _isSpeaking.value = false
         _audioLevel.value = 0f
+    }
+
+    fun stopSpeaking() {
+        stopSpeakingSilent()
         onSpeakingStateChanged(false)
     }
 
-    fun startListening(languageTag: String) {
-        mainHandler.post {
-            stopSpeaking()
-            if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                onSpeechError("Speech recognition service is not available on this device.")
-                return@post
+    fun startListening(languageTag: String, handoffDelayMs: Long = 160L) {
+        activeLanguageTag = languageTag
+        clientRetryDone = false
+        useDefaultLocaleFallback = false
+        scheduleFreshListen(handoffDelayMs)
+    }
+
+    private fun scheduleFreshListen(delayMs: Long) {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable { beginFreshListening() }
+        pendingStartRunnable = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun beginFreshListening() {
+        stopSpeakingSilent()
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            _isListening.value = false
+            _audioLevel.value = 0f
+            onSpeechError("Speech recognition service is not available on this device.")
+            return
+        }
+
+        // Always reset the SpeechRecognizer instance to eliminate ERROR_CLIENT (5) stale state races
+        destroyRecognizerInternal()
+
+        try {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                setRecognitionListener(createRecognitionListener())
+            }
+            speechRecognizer = recognizer
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                if (!useDefaultLocaleFallback && activeLanguageTag.isNotBlank()) {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageTag)
+                }
             }
 
-            try {
-                if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-                        setRecognitionListener(createRecognitionListener())
-                    }
-                }
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                }
-                _isListening.value = true
-                _audioLevel.value = 0.2f
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start listening", e)
-                _isListening.value = false
-                _audioLevel.value = 0f
-                onSpeechError("Mic start error: ${e.localizedMessage ?: "unknown"}")
-            }
+            _isListening.value = true
+            _audioLevel.value = 0.2f
+            recognizer.startListening(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start listening", e)
+            destroyRecognizerInternal()
+            _isListening.value = false
+            _audioLevel.value = 0f
+            onSpeechError("Mic start error: ${e.localizedMessage ?: "unknown"}")
+        }
+    }
+
+    private fun destroyRecognizerInternal() {
+        val current = speechRecognizer
+        speechRecognizer = null
+        if (current != null) {
+            runCatching { current.cancel() }
+            runCatching { current.destroy() }
         }
     }
 
     fun stopListening() {
         mainHandler.post {
-            try {
-                speechRecognizer?.stopListening()
-            } catch (_: Exception) {
-                // Ignore stop errors when idle
-            }
+            pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingStartRunnable = null
+            runCatching { speechRecognizer?.stopListening() }
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -295,11 +334,9 @@ class MaxVoiceEngine(
 
     fun cancelListening() {
         mainHandler.post {
-            try {
-                speechRecognizer?.cancel()
-            } catch (_: Exception) {
-                // Ignore cancel errors
-            }
+            pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingStartRunnable = null
+            destroyRecognizerInternal()
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -327,16 +364,32 @@ class MaxVoiceEngine(
         }
 
         override fun onError(error: Int) {
+            Log.w(TAG, "SpeechRecognizer onError code=$error retryDone=$clientRetryDone")
             _isListening.value = false
             _audioLevel.value = 0f
+            destroyRecognizerInternal()
+
+            // Automatically recover ONCE from ERROR_CLIENT (5) or ERROR_RECOGNIZER_BUSY (8)
+            // using a fresh recognizer and device-default locale fallback.
+            if (!clientRetryDone && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
+                clientRetryDone = true
+                useDefaultLocaleFallback = (error == SpeechRecognizer.ERROR_CLIENT)
+                scheduleFreshListen(320L)
+                return
+            }
+
             val msg = when (error) {
-                SpeechRecognizer.ERROR_AUDIO -> "Audio recording issue."
+                SpeechRecognizer.ERROR_AUDIO -> "Audio recording issue. Please check mic."
+                SpeechRecognizer.ERROR_CLIENT -> "Mic busy tha, Sir. Ek baar phir tap karke bolein."
                 SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunayi nahi diya, Sir. Phir se bolein."
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Awaaz nahi aayi. Mic tap karke phir bolein."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                     "Network issue during voice recognition."
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine busy, try again."
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine busy tha. Phir se try karein."
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                    "Selected language pack missing. Try English (US) in Systems."
                 else -> "Voice recognition failed ($error)."
             }
             onSpeechError(msg)
@@ -345,6 +398,7 @@ class MaxVoiceEngine(
         override fun onResults(results: Bundle?) {
             _isListening.value = false
             _audioLevel.value = 0f
+            destroyRecognizerInternal()
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?.trim()
@@ -371,17 +425,12 @@ class MaxVoiceEngine(
 
     fun release() {
         mainHandler.post {
-            try {
-                speechRecognizer?.destroy()
-            } catch (_: Exception) {
-                // Ignore
-            }
-            speechRecognizer = null
-            try {
+            pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingStartRunnable = null
+            destroyRecognizerInternal()
+            runCatching {
                 tts?.stop()
                 tts?.shutdown()
-            } catch (_: Exception) {
-                // Ignore
             }
             tts = null
             _isTtsReady.value = false

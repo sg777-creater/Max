@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
@@ -57,6 +59,9 @@ fun SystemsScreen(
     onRequestNotifications: () -> Unit,
     onOpenAccessibilityDisclosure: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onWakeSensitivityChange: (Boolean) -> Unit,
+    onLiveConversationChange: (Boolean) -> Unit,
     onLanguageSelected: (LanguageMode) -> Unit,
     onPitchChange: (Float) -> Unit,
     onRateChange: (Float) -> Unit,
@@ -104,6 +109,18 @@ fun SystemsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SystemStatusRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Gemini AI Core (Firebase)",
+                        subtitle = if (state.status.isFirebaseReady) {
+                            "Initialized & ready with App Check"
+                        } else {
+                            "Missing app/google-services.json in APK build"
+                        },
+                        granted = state.status.isFirebaseReady,
+                        onClick = {},
+                        testTag = "system_firebase_row"
+                    )
+                    SystemStatusRow(
                         icon = Icons.Rounded.Mic,
                         title = "Microphone Input",
                         subtitle = if (state.status.hasMicPermission) "Ready for voice commands" else "Tap to grant voice access",
@@ -148,6 +165,117 @@ fun SystemsScreen(
                             onClick = onRequestNotifications,
                             testTag = "system_notifications_row"
                         )
+                    }
+                }
+            }
+
+            // Always-On "Hey Max" Wake Word & Live Conversation Card
+            item {
+                Surface(
+                    color = colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.status.isWakeWordRunning) colorScheme.tertiary.copy(alpha = 0.55f) else colorScheme.outline
+                    ),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Hearing,
+                                contentDescription = null,
+                                tint = if (state.status.isWakeWordRunning) colorScheme.tertiary else colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Always-On \"Hey Max\"",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (state.status.isWakeWordRunning) {
+                                        "Active — say \"Max\" from Home or any app"
+                                    } else {
+                                        "Background wake word listener (hands-free)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (state.status.isWakeWordRunning) {
+                                        colorScheme.tertiary
+                                    } else {
+                                        colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Switch(
+                                checked = state.status.isWakeWordRunning,
+                                onCheckedChange = onToggleWakeWord,
+                                modifier = Modifier.testTag("wake_word_switch")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Sensitivity:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            FilterChip(
+                                selected = state.settings.highWakeSensitivity,
+                                onClick = { onWakeSensitivityChange(true) },
+                                label = { Text("High") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colorScheme.primaryContainer,
+                                    selectedLabelColor = colorScheme.primary
+                                ),
+                                modifier = Modifier.testTag("wake_sens_high")
+                            )
+                            FilterChip(
+                                selected = !state.settings.highWakeSensitivity,
+                                onClick = { onWakeSensitivityChange(false) },
+                                label = { Text("Normal") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colorScheme.primaryContainer,
+                                    selectedLabelColor = colorScheme.primary
+                                ),
+                                modifier = Modifier.testTag("wake_sens_normal")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Live Conversation Loop",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Keep listening automatically after Max replies",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.liveConversationEnabled,
+                                onCheckedChange = onLiveConversationChange,
+                                modifier = Modifier.testTag("live_conversation_switch")
+                            )
+                        }
                     }
                 }
             }

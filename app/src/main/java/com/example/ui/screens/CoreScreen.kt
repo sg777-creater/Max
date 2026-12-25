@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.KeyboardVoice
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveRedEye
@@ -69,6 +71,8 @@ fun CoreScreen(
     audioLevel: Float,
     onOrbClick: () -> Unit,
     onLiveTypeToggle: () -> Unit,
+    onLiveChatToggle: () -> Unit,
+    onWakeWordToggle: () -> Unit,
     onCommandDraftChange: (String) -> Unit,
     onSubmitCommand: (String) -> Unit,
     onQuickAction: (MaxActionType, String) -> Unit,
@@ -129,12 +133,18 @@ fun CoreScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "MAX",
                             style = MaterialTheme.typography.displaySmall,
-                            color = colorScheme.onBackground
+                            color = colorScheme.onBackground,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
@@ -145,6 +155,8 @@ fun CoreScreen(
                                 text = "MK-IV",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
@@ -203,6 +215,8 @@ fun CoreScreen(
                         Text(
                             text = if (state.isLiveTypingMode) "TYPING" else "TYPE",
                             style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
                             color = if (state.isLiveTypingMode) {
                                 colorScheme.secondary
                             } else {
@@ -246,6 +260,83 @@ fun CoreScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = statusColor
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onLiveChatToggle,
+                    color = if (state.isLiveChatActive) {
+                        colorScheme.primaryContainer
+                    } else {
+                        colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.isLiveChatActive) colorScheme.primary else colorScheme.outline
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("live_chat_toggle_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Live conversation",
+                            tint = if (state.isLiveChatActive) colorScheme.primary else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.isLiveChatActive) "LIVE: ON" else "LIVE CHAT",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = if (state.isLiveChatActive) colorScheme.primary else colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onWakeWordToggle,
+                    color = if (state.status.isWakeWordRunning) {
+                        colorScheme.tertiaryContainer
+                    } else {
+                        colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.status.isWakeWordRunning) colorScheme.tertiary else colorScheme.outline
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("wake_word_toggle_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hearing,
+                            contentDescription = "Hey Max Wake Word",
+                            tint = if (state.status.isWakeWordRunning) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.status.isWakeWordRunning) "HEY MAX: ON" else "HEY MAX",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = if (state.status.isWakeWordRunning) colorScheme.tertiary else colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
@@ -342,6 +433,8 @@ fun CoreScreen(
                                     Text(
                                         text = state.lastActionBadge.replace("_", " "),
                                         style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         color = if (state.lastActionSucceeded) {
                                             colorScheme.tertiary
                                         } else {
@@ -565,6 +658,7 @@ private fun QuickTacticalButton(
                 style = MaterialTheme.typography.labelSmall,
                 color = if (active) colorScheme.onSecondaryContainer else colorScheme.onSurface,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
