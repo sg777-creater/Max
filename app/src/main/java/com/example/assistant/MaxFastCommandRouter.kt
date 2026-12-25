@@ -43,7 +43,15 @@ object MaxFastCommandRouter {
     )
 
     private val CALL_NUMBER_REGEX = Regex(
-        "(?:call|dial|phone\\s*lagao)\\s+([+0-9][0-9\\s\\-]{5,})",
+        "(?:call|dial|phone\\s*lagao|कॉल\\s*करो|फोन\\s*लगाओ)\\s+([+0-9][0-9\\s\\-]{5,})",
+        RegexOption.IGNORE_CASE
+    )
+    private val CALL_CONTACT_HINGLISH_REGEX = Regex(
+        "^(.+?)\\s+(?:ko|को)\\s+(?:call|phone|फोन|कॉल)\\s*(?:karo|lagao|laga\\s*do|milao|करो|लगाओ|लगा\\s*दो|मिलाओ)$",
+        RegexOption.IGNORE_CASE
+    )
+    private val CALL_CONTACT_PREFIX_REGEX = Regex(
+        "^(?:call|phone)\\s+([a-zA-Z\\u0900-\\u097F][a-zA-Z\\u0900-\\u097F\\s]{1,24})$",
         RegexOption.IGNORE_CASE
     )
     private val TYPE_REGEX = Regex(
@@ -53,6 +61,34 @@ object MaxFastCommandRouter {
     private val CLICK_REGEX = Regex(
         "^(?:click|tap|press)\\s+(?:on\\s+)?(.+)$",
         RegexOption.IGNORE_CASE
+    )
+
+    private val HEARING_CHECK_KEYWORDS = listOf(
+        "sun sakte ho", "sun rahe ho", "awaz aa rahi", "awaaz aa rahi", "awaz sun",
+        "awaaz sun", "can you hear me", "are you listening", "hear me", "voice check",
+        "आवाज सुन", "सुन सकते हो", "सुन रहे हो", "आवाज़ सुन", "आवाज आ रही", "मेरी आवाज"
+    )
+    private val GREETING_KEYWORDS = listOf(
+        "hello", "hi max", "hey max", "namaste", "namaskar", "good morning",
+        "good afternoon", "good evening", "good night", "kaise ho", "kya haal",
+        "how are you", "नमस्ते", "नमस्कार", "हेलो", "हाय", "कैसे हो", "क्या हाल", "गुड मॉर्निंग"
+    )
+    private val IDENTITY_KEYWORDS = listOf(
+        "who are you", "what is your name", "tum kaun ho", "aap kaun ho",
+        "tumhara naam", "tera naam", "what can you do", "kya kar sakte ho",
+        "तुम कौन हो", "आप कौन हो", "तुम्हारा नाम", "क्या कर सकते हो"
+    )
+    private val THANKS_KEYWORDS = listOf(
+        "thank you", "thanks", "shukriya", "dhanyawad", "dhanyavad",
+        "शुक्रिया", "धन्यवाद", "थैंक यू", "थैंक्स"
+    )
+    private val TIME_KEYWORDS = listOf(
+        "time kya", "what time", "kitne baje", "samay kya", "time batao",
+        "टाइम क्या", "समय क्या", "कितने बजे", "टाइम बताओ"
+    )
+    private val DATE_KEYWORDS = listOf(
+        "date kya", "aaj kya date", "what date", "aaj ki tarikh", "aaj kaun sa din",
+        "तारीख", "आज कौन सा दिन", "डेट क्या"
     )
 
     fun isExitPhrase(input: String): Boolean {
@@ -73,7 +109,15 @@ object MaxFastCommandRouter {
             )
         }
 
-        // 2. Scroll instant controls
+        // 2. Hearing / mic checks (instant confirmation even offline)
+        if (HEARING_CHECK_KEYWORDS.any { lower.contains(it) }) {
+            return MaxAiDecision(
+                replyText = "Ji Sir, bilkul saaf sun sakta hoon. Hukum kijiye, kya karna hai?",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+
+        // 3. Scroll instant controls
         if (SCROLL_DOWN_REGEX.containsMatchIn(lower)) {
             return MaxAiDecision(
                 replyText = "Ji Sir, niche scroll kar raha hoon.",
@@ -87,37 +131,42 @@ object MaxFastCommandRouter {
             )
         }
 
-        // 3. Global system navigation
-        if (lower in setOf("go back", "back", "piche jao", "peeche jao", "पीछे जाओ")) {
+        // 4. Global system navigation
+        if (lower in setOf("go back", "back", "piche jao", "peeche jao", "पीछे जाओ", "बैक", "बैक जाओ")) {
             return MaxAiDecision(
                 replyText = "Ji Sir, back ja raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.GLOBAL_BACK))
             )
         }
-        if (lower in setOf("go home", "home", "home screen", "home pe jao", "होम")) {
+        if (lower in setOf("go home", "home", "home screen", "home pe jao", "होम", "होम स्क्रीन")) {
             return MaxAiDecision(
                 replyText = "Ji Sir, home screen par aa raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.GLOBAL_HOME))
             )
         }
-        if (lower.contains("recent apps") || lower == "recents") {
+        if (lower.contains("recent apps") || lower == "recents" || lower.contains("रीसेंट ऐप")) {
             return MaxAiDecision(
                 replyText = "Ji Sir, recent apps khol raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.GLOBAL_RECENTS))
             )
         }
-        if (lower.contains("notification") && (lower.contains("open") || lower.contains("khol") || lower.contains("dikhao"))) {
+        if ((lower.contains("notification") || lower.contains("नोटिफिकेशन")) &&
+            (lower.contains("open") || lower.contains("khol") || lower.contains("dikhao") || lower.contains("खोल"))
+        ) {
             return MaxAiDecision(
                 replyText = "Ji Sir, notifications khol raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.GLOBAL_NOTIFICATIONS))
             )
         }
 
-        // 4. Torch / flashlight instant toggle
-        if (lower.contains("torch") || lower.contains("flashlight") || lower.contains("टॉर्च") || lower.contains("लाइट")) {
+        // 5. Torch / flashlight instant toggle
+        if (lower.contains("torch") || lower.contains("flashlight") || lower.contains("टॉर्च") ||
+            lower.contains("फ्लैशलाइट") || lower.contains("लाइट")
+        ) {
             val state = when {
                 lower.contains("off") || lower.contains("band") || lower.contains("बंद") -> "off"
-                lower.contains("on") || lower.contains("chalu") || lower.contains("jalao") || lower.contains("चालू") || lower.contains("जलाओ") -> "on"
+                lower.contains("on") || lower.contains("chalu") || lower.contains("jalao") ||
+                    lower.contains("चालू") || lower.contains("जलाओ") -> "on"
                 else -> "toggle"
             }
             val msg = when (state) {
@@ -131,27 +180,31 @@ object MaxFastCommandRouter {
             )
         }
 
-        // 5. Volume instant controls
-        if (lower.contains("volume up") || lower.contains("volume badha") || lower.contains("awaz badha") || lower.contains("आवाज बढ़ा")) {
+        // 6. Volume instant controls
+        if (lower.contains("volume up") || lower.contains("volume badha") || lower.contains("awaz badha") ||
+            lower.contains("आवाज बढ़ा") || lower.contains("वॉल्यूम बढ़ा")
+        ) {
             return MaxAiDecision(
                 replyText = "Ji Sir, volume badha raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.VOLUME_UP))
             )
         }
-        if (lower.contains("volume down") || lower.contains("volume kam") || lower.contains("awaz kam") || lower.contains("आवाज कम")) {
+        if (lower.contains("volume down") || lower.contains("volume kam") || lower.contains("awaz kam") ||
+            lower.contains("आवाज कम") || lower.contains("वॉल्यूम कम")
+        ) {
             return MaxAiDecision(
                 replyText = "Ji Sir, volume kam kar raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.VOLUME_DOWN))
             )
         }
-        if (lower == "mute" || lower.contains("volume mute") || lower.contains("sound off")) {
+        if (lower == "mute" || lower.contains("volume mute") || lower.contains("sound off") || lower.contains("म्यूट")) {
             return MaxAiDecision(
                 replyText = "Ji Sir, audio mute toggle kar diya.",
                 actions = listOf(MaxActionCommand(MaxActionType.VOLUME_MUTE))
             )
         }
 
-        // 6. Direct YouTube search & play
+        // 7. Direct YouTube search & play
         YT_HINGLISH_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { query ->
             return MaxAiDecision(
                 replyText = "Ji Sir, YouTube par $query play kar raha hoon.",
@@ -165,7 +218,7 @@ object MaxFastCommandRouter {
             )
         }
 
-        // 7. Direct call numeric phone number
+        // 8. Direct call numeric phone number
         CALL_NUMBER_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()?.let { rawNum ->
             val cleanNum = rawNum.filter { it.isDigit() || it == '+' }
             if (cleanNum.length >= 6) {
@@ -176,7 +229,19 @@ object MaxFastCommandRouter {
             }
         }
 
-        // 8. Direct screen type / click
+        // 9. Direct call contact by name
+        val contactName = CALL_CONTACT_HINGLISH_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()
+            ?: CALL_CONTACT_PREFIX_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()
+        if (!contactName.isNullOrBlank() && contactName.length in 2..24 &&
+            !contactName.equals("me", ignoreCase = true)
+        ) {
+            return MaxAiDecision(
+                replyText = "Ji Sir, $contactName ko call laga raha hoon.",
+                actions = listOf(MaxActionCommand(MaxActionType.CALL_CONTACT, target = contactName))
+            )
+        }
+
+        // 10. Direct screen type / click
         TYPE_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
             return MaxAiDecision(
                 replyText = "Ji Sir, type kar raha hoon.",
@@ -190,21 +255,67 @@ object MaxFastCommandRouter {
             )
         }
 
-        // 9. Direct open app
+        // 11. Direct open app
         val openTarget = OPEN_APP_PREFIX_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()
             ?: OPEN_APP_SUFFIX_REGEX.find(input)?.groupValues?.getOrNull(1)?.trim()
-        if (!openTarget.isNullOrBlank() && openTarget.length in 2..24 && KNOWN_APP_KEYWORDS.any { openTarget.lowercase().contains(it) }) {
+        if (!openTarget.isNullOrBlank() && openTarget.length in 2..24 &&
+            KNOWN_APP_KEYWORDS.any { openTarget.lowercase().contains(it) }
+        ) {
             return MaxAiDecision(
                 replyText = "Ji Sir, $openTarget khol raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.OPEN_APP, target = openTarget))
             )
         }
 
-        // 10. Quick live screen vision trigger
+        // 12. Quick live screen vision trigger
         if (lower in setOf("scan screen", "read screen", "screen dekho", "screen par kya hai", "screen pe kya hai")) {
             return MaxAiDecision(
                 replyText = "Ji Sir, screen dekh raha hoon.",
                 actions = listOf(MaxActionCommand(MaxActionType.ANALYZE_SCREEN))
+            )
+        }
+
+        // 13. Instant local time & date
+        if (TIME_KEYWORDS.any { lower.contains(it) }) {
+            val formatted = java.text.SimpleDateFormat("h:mm a", java.util.Locale.ENGLISH)
+                .format(java.util.Date())
+            return MaxAiDecision(
+                replyText = "Ji Sir, abhi $formatted ho rahe hain.",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+        if (DATE_KEYWORDS.any { lower.contains(it) }) {
+            val formatted = java.text.SimpleDateFormat("EEEE, d MMMM yyyy", java.util.Locale.ENGLISH)
+                .format(java.util.Date())
+            return MaxAiDecision(
+                replyText = "Ji Sir, aaj $formatted hai.",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+
+        // 14. Cultured greetings, identity & polite acknowledgements
+        if (IDENTITY_KEYWORDS.any { lower.contains(it) }) {
+            return MaxAiDecision(
+                replyText = "Ji Sir, main Max hoon — aapka personal AI assistant. Calls, YouTube, apps, scroll aur sawaal, sab ready hai.",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+        if (THANKS_KEYWORDS.any { lower.contains(it) }) {
+            return MaxAiDecision(
+                replyText = "Bilkul Sir, aapki seva mein hamesha hazir hoon.",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+        if (lower == "hi" || lower == "hey" || lower == "max" || GREETING_KEYWORDS.any { lower.contains(it) }) {
+            return MaxAiDecision(
+                replyText = "Namaste Sir, main bilkul theek hoon aur hazir hoon. Hukum kijiye!",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
+            )
+        }
+        if (lower in setOf("ok", "okay", "theek hai", "accha", "acha", "shabash", "good job", "बहुत अच्छा", "ठीक है")) {
+            return MaxAiDecision(
+                replyText = "Ji Sir, koi aur hukum?",
+                actions = listOf(MaxActionCommand(MaxActionType.CHAT_ONLY))
             )
         }
 
@@ -215,6 +326,6 @@ object MaxFastCommandRouter {
         "youtube", "whatsapp", "chrome", "camera", "spotify", "instagram",
         "maps", "settings", "phone", "dialer", "gallery", "photos",
         "clock", "calculator", "gmail", "telegram", "snapchat", "play store",
-        "यूट्यूब", "व्हाट्सएप", "क्रोम", "कैमरा", "सेटिंग्स"
+        "यूट्यूब", "व्हाट्सएप", "क्रोम", "कैमरा", "सेटिंग्स", "मैप्स", "गैलरी", "कैलकुलेटर"
     )
 }

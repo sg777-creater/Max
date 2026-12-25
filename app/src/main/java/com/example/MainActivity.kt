@@ -382,6 +382,8 @@ private fun MaxAppRoot(
                     onAutoPlayYouTubeChange = { enabled ->
                         viewModel.updateSettings { it.copy(autoPlayFirstYouTubeResult = enabled) }
                     },
+                    onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
+                    onClearGeminiApiKey = viewModel::clearGeminiApiKey,
                     onTestVoice = viewModel::testMaxVoice
                 )
             }

@@ -215,12 +215,14 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         val hasOverlay = Settings.canDrawOverlays(appContext)
         val hasAcc = MaxAccessibilityService.isConnected.value
         val firebaseReady = isFirebaseConfigured(appContext)
+        val hasApiKey = prefs.loadGeminiApiKey().isNotBlank()
         val wakeRunning = MaxWakeWordService.isRunning.value
 
         _uiState.update { state ->
             state.copy(
                 status = state.status.copy(
                     isFirebaseReady = firebaseReady,
+                    hasGeminiApiKey = hasApiKey,
                     hasMicPermission = hasMic,
                     hasCallPermission = hasCall,
                     hasContactsPermission = hasContacts,
@@ -515,18 +517,20 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
 
             _uiState.update { it.copy(phase = AssistantPhase.THINKING) }
 
-            if (!isFirebaseConfigured(appContext)) {
-                val msg = "Firebase AI initialize nahi hua. Please check karein ki app/google-services.json APK build mein shaamil hai."
+            val firebaseReady = isFirebaseConfigured(appContext)
+            val fallbackKey = prefs.loadGeminiApiKey()
+            if (!firebaseReady && fallbackKey.isBlank()) {
+                val msg = "Ji Sir, offline commands (call, YouTube, apps, scroll, time) ready hain. Full AI chat ke liye Systems → AI Brain mein apni Gemini API Key daalein."
                 _uiState.update {
                     it.copy(
                         phase = AssistantPhase.ERROR,
                         isLiveChatActive = false,
                         errorMessage = msg,
-                        status = it.status.copy(isFirebaseReady = false)
+                        status = it.status.copy(isFirebaseReady = false, hasGeminiApiKey = false)
                     )
                 }
                 MaxWakeWordService.setPaused(false)
-                saveLog(commandText, msg, "FIREBASE_CONFIG", false)
+                saveLog(commandText, msg, "AI_KEY_NEEDED", false)
                 return@launch
             }
             try {
@@ -537,7 +541,9 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                     userText = commandText,
                     languageMode = _uiState.value.settings.languageMode,
                     screenSnapshot = snapshot,
-                    recentContext = recentConversation.toList()
+                    recentContext = recentConversation.toList(),
+                    useFirebase = firebaseReady,
+                    fallbackApiKey = fallbackKey
                 )
 
                 executeDecision(commandText, decision, badgeOverride = null)
@@ -573,13 +579,15 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (!isFirebaseConfigured(appContext)) {
+        val firebaseReady = isFirebaseConfigured(appContext)
+        val fallbackKey = prefs.loadGeminiApiKey()
+        if (!firebaseReady && fallbackKey.isBlank()) {
             _uiState.update {
                 it.copy(
                     phase = AssistantPhase.ERROR,
                     isAnalyzingVision = false,
-                    errorMessage = "Firebase AI initialize nahi hua. app/google-services.json APK build mein shaamil karein.",
-                    status = it.status.copy(isFirebaseReady = false)
+                    errorMessage = "Screen dekhne ke liye Systems → AI Brain mein apni Gemini API Key daalein.",
+                    status = it.status.copy(isFirebaseReady = false, hasGeminiApiKey = false)
                 )
             }
             return
@@ -611,7 +619,9 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                                         assistantReply = partial
                                     )
                                 }
-                            }
+                            },
+                            useFirebase = firebaseReady,
+                            fallbackApiKey = fallbackKey
                         )
                     } finally {
                         bitmap.recycle()
@@ -621,7 +631,9 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                         userText = "Describe this screen clearly: $question",
                         languageMode = _uiState.value.settings.languageMode,
                         screenSnapshot = snapshot,
-                        recentContext = emptyList()
+                        recentContext = emptyList(),
+                        useFirebase = firebaseReady,
+                        fallbackApiKey = fallbackKey
                     )
                     textDecision.replyText
                 }
@@ -665,13 +677,15 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun analyzePickedImage(uri: Uri, question: String = "Is image mein kya hai? Short mein batao.") {
-        if (!isFirebaseConfigured(appContext)) {
+        val firebaseReady = isFirebaseConfigured(appContext)
+        val fallbackKey = prefs.loadGeminiApiKey()
+        if (!firebaseReady && fallbackKey.isBlank()) {
             _uiState.update {
                 it.copy(
                     phase = AssistantPhase.ERROR,
                     isAnalyzingVision = false,
-                    errorMessage = "Firebase AI initialize nahi hua. app/google-services.json APK build mein shaamil karein.",
-                    status = it.status.copy(isFirebaseReady = false)
+                    errorMessage = "Photo analyze karne ke liye Systems → AI Brain mein apni Gemini API Key daalein.",
+                    status = it.status.copy(isFirebaseReady = false, hasGeminiApiKey = false)
                 )
             }
             return
@@ -713,7 +727,9 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                                 assistantReply = partial
                             )
                         }
-                    }
+                    },
+                    useFirebase = firebaseReady,
+                    fallbackApiKey = fallbackKey
                 )
                 saveLog("Photo Q&A", reply, "VISION_IMAGE", true)
                 _uiState.update {
@@ -872,6 +888,33 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             languageTag = updated.languageMode.tag
         )
         _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return
+        prefs.saveGeminiApiKey(cleaned)
+        _uiState.update {
+            it.copy(
+                phase = AssistantPhase.STANDBY,
+                errorMessage = null,
+                assistantReply = "Ji Sir, Gemini API Key save ho gayi. Ab full AI online hai!",
+                status = it.status.copy(hasGeminiApiKey = true)
+            )
+        }
+        if (_uiState.value.settings.autoSpeakReplies) {
+            voiceEngine.speak("Ji Sir, Gemini API Key save ho gayi. Ab main poori tarah online hoon.")
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        prefs.clearGeminiApiKey()
+        _uiState.update {
+            it.copy(
+                assistantReply = "Ji Sir, Gemini API Key hata di gayi hai.",
+                status = it.status.copy(hasGeminiApiKey = false)
+            )
+        }
     }
 
     fun testMaxVoice() {

@@ -73,39 +73,7 @@ class MaxAiRepository {
     }
 
     private val systemPrompt = content {
-        text(
-            """
-            You are MAX, an ultra-responsive, loyal, deeply cultured personal Android AI assistant inspired by Tony Stark's JARVIS.
-            Persona & Etiquette (Sanskriti):
-            - Speak in a warm, calm, polished, deeply respectful male assistant tone. Address the user politely as "Sir" (or "Ji Sir" in Hinglish).
-            - Use refined, courteous Hindi/Hinglish/English phrasing (e.g., "Ji Sir, abhi kar raha hoon.", "Bilkul Sir, aapka hukum.", "Zaroor Sir.").
-            - Keep replyText super crisp (1 short sentence, max 18 words) so live voice conversation feels instant and natural.
-
-            Action Routing Rules:
-            - If user wants to play or search a song/video on YouTube ("YouTube par ... chalao/play karo/search karo"): use YOUTUBE_SEARCH_PLAY with target = clean song/video query.
-            - If user wants to call someone by name ("Mummy ko call karo", "Rahul ko phone lagao"): use CALL_CONTACT with target = name.
-            - If user gives a phone number ("9876543210 pe call karo"): use CALL_NUMBER with target = number.
-            - If user says "dial": use DIAL_NUMBER with target = number.
-            - If user says "open <app>" or "<app> kholo": use OPEN_APP with target = app name (e.g. YouTube, WhatsApp, Chrome, Camera, Settings, Spotify, Instagram, Maps).
-            - If user says "scroll down", "niche scroll karo", "niche karo": use SCROLL_DOWN.
-            - If user says "scroll up", "upar scroll karo", "upar karo": use SCROLL_UP.
-            - If user says "click <item>" or "<item> par tap/click karo": use CLICK_TEXT with target = visible label matching the screen snapshot if provided.
-            - If user says "type <text>" or "likho <text>": use TYPE_TEXT with target = exact text to type, autoSubmit = true if user says search/send/bhejo.
-            - If user says "live typing mode", "jo main bolu woh type karo", "dictation mode": use START_LIVE_TYPING.
-            - If user says "press enter" / "send button dabao": use PRESS_ENTER.
-            - If user says "go back" / "piche jao": use GLOBAL_BACK.
-            - If user says "go home" / "home screen": use GLOBAL_HOME.
-            - If user says "recent apps": use GLOBAL_RECENTS.
-            - If user says "notifications kholo": use GLOBAL_NOTIFICATIONS.
-            - If user says "torch/flashlight on/off": use TOGGLE_FLASHLIGHT with target = "on", "off", or "toggle".
-            - If user says "volume up/badhao": use VOLUME_UP.
-            - If user says "volume down/kam karo": use VOLUME_DOWN.
-            - If user says "mute/chup karo": use VOLUME_MUTE.
-            - If user asks what is on screen ("screen dekho", "screen par kya dikh raha hai", "read screen"): use ANALYZE_SCREEN.
-            - For general chat/questions/knowledge/jokes/advice with no device action: use CHAT_ONLY.
-            - Always return valid JSON matching the schema.
-            """.trimIndent()
-        )
+        text(SYSTEM_PROMPT_TEXT)
     }
 
     // Ultra-fast primary for voice command routing + live conversation
@@ -182,7 +150,9 @@ class MaxAiRepository {
         userText: String,
         languageMode: LanguageMode,
         screenSnapshot: ScreenSnapshot,
-        recentContext: List<Pair<String, String>>
+        recentContext: List<Pair<String, String>>,
+        useFirebase: Boolean = true,
+        fallbackApiKey: String = ""
     ): MaxAiDecision {
         val contextBlock = if (recentContext.isNotEmpty()) {
             recentContext.takeLast(4).joinToString("\n") { (u, a) -> "User: $u\nMax: $a" }
@@ -200,25 +170,44 @@ class MaxAiRepository {
             appendLine("User command: $userText")
         }
 
-        val jsonString = runWithFallback(
-            primary = primaryCommandModel,
-            fallback = fallbackCommandModel
-        ) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
+        val jsonString = if (useFirebase) {
+            runWithFallback(
+                primary = primaryCommandModel,
+                fallback = fallbackCommandModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
                 }
+                buffer.toString()
             }
-            buffer.toString()
+        } else if (fallbackApiKey.isNotBlank()) {
+            DirectGeminiApiClient.generateDecisionJson(
+                apiKey = fallbackApiKey,
+                systemPrompt = SYSTEM_PROMPT_TEXT,
+                userPrompt = prompt
+            )
+        } else {
+            throw IllegalStateException("AI engine configured nahi hai. Systems -> AI Brain mein Gemini API Key daalein.")
         }
 
         if (jsonString.isBlank()) {
             throw IllegalStateException("Gemini returned an empty response.")
         }
 
-        val json = JSONObject(jsonString)
+        return parseDecisionJson(jsonString)
+    }
+
+    private fun parseDecisionJson(jsonString: String): MaxAiDecision {
+        val cleanJson = jsonString.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val json = JSONObject(cleanJson)
         val reply = json.optString("replyText").trim().ifEmpty { "Ji Sir, samajh gaya." }
         val actionsArray = json.optJSONArray("actions")
         val parsedActions = mutableListOf<MaxActionCommand>()
@@ -248,30 +237,46 @@ class MaxAiRepository {
         bitmap: Bitmap,
         promptText: String,
         languageMode: LanguageMode,
-        onPartialText: (String) -> Unit
+        onPartialText: (String) -> Unit,
+        useFirebase: Boolean = true,
+        fallbackApiKey: String = ""
     ): String {
-        val fullPrompt = content {
-            image(bitmap)
-            text(
-                "Language preference: ${languageMode.label}. " +
-                    "Analyze this screen/image concisely in 2-3 clear sentences suitable for voice playback. " +
-                    "User question: $promptText"
-            )
-        }
+        val textQuestion =
+            "Language preference: ${languageMode.label}. " +
+                "Analyze this screen/image concisely in 2-3 clear sentences suitable for voice playback. " +
+                "User question: $promptText"
 
-        val result = runWithFallback(
-            primary = primaryVisionModel,
-            fallback = fallbackVisionModel
-        ) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(fullPrompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
-                    onPartialText(buffer.toString())
-                }
+        val result = if (useFirebase) {
+            val fullPrompt = content {
+                image(bitmap)
+                text(textQuestion)
             }
-            buffer.toString()
+
+            runWithFallback(
+                primary = primaryVisionModel,
+                fallback = fallbackVisionModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(fullPrompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                        onPartialText(buffer.toString())
+                    }
+                }
+                buffer.toString()
+            }
+        } else if (fallbackApiKey.isNotBlank()) {
+            val text = DirectGeminiApiClient.analyzeImage(
+                apiKey = fallbackApiKey,
+                systemPrompt = SYSTEM_PROMPT_TEXT,
+                bitmap = bitmap,
+                userPrompt = textQuestion
+            )
+            onPartialText(text)
+            text
+        } else {
+            throw IllegalStateException("AI engine configured nahi hai. Systems -> AI Brain mein Gemini API Key daalein.")
         }
 
         if (result.isBlank()) {
@@ -286,6 +291,38 @@ class MaxAiRepository {
         const val FAST_MODEL = "gemini-3.5-flash-lite"
         const val PRIMARY_TIMEOUT_MS = 25_000L
         const val FALLBACK_TIMEOUT_MS = 35_000L
+
+        val SYSTEM_PROMPT_TEXT = """
+            You are MAX, an ultra-responsive, loyal, deeply cultured personal Android AI assistant inspired by Tony Stark's JARVIS.
+            Persona & Etiquette (Sanskriti):
+            - Speak in a warm, calm, polished, deeply respectful male assistant tone. Address the user politely as "Sir" (or "Ji Sir" in Hinglish).
+            - Use refined, courteous Hindi/Hinglish/English phrasing (e.g., "Ji Sir, abhi kar raha hoon.", "Bilkul Sir, aapka hukum.", "Zaroor Sir.").
+            - Keep replyText super crisp (1 short sentence, max 18 words) so live voice conversation feels instant and natural.
+
+            Action Routing Rules:
+            - If user wants to play or search a song/video on YouTube ("YouTube par ... chalao/play karo/search karo"): use YOUTUBE_SEARCH_PLAY with target = clean song/video query.
+            - If user wants to call someone by name ("Mummy ko call karo", "Rahul ko phone lagao"): use CALL_CONTACT with target = name.
+            - If user gives a phone number ("9876543210 pe call karo"): use CALL_NUMBER with target = number.
+            - If user says "dial": use DIAL_NUMBER with target = number.
+            - If user says "open <app>" or "<app> kholo": use OPEN_APP with target = app name (e.g. YouTube, WhatsApp, Chrome, Camera, Settings, Spotify, Instagram, Maps).
+            - If user says "scroll down", "niche scroll karo", "niche karo": use SCROLL_DOWN.
+            - If user says "scroll up", "upar scroll karo", "upar karo": use SCROLL_UP.
+            - If user says "click <item>" or "<item> par tap/click karo": use CLICK_TEXT with target = visible label matching the screen snapshot if provided.
+            - If user says "type <text>" or "likho <text>": use TYPE_TEXT with target = exact text to type, autoSubmit = true if user says search/send/bhejo.
+            - If user says "live typing mode", "jo main bolu woh type karo", "dictation mode": use START_LIVE_TYPING.
+            - If user says "press enter" / "send button dabao": use PRESS_ENTER.
+            - If user says "go back" / "piche jao": use GLOBAL_BACK.
+            - If user says "go home" / "home screen": use GLOBAL_HOME.
+            - If user says "recent apps": use GLOBAL_RECENTS.
+            - If user says "notifications kholo": use GLOBAL_NOTIFICATIONS.
+            - If user says "torch/flashlight on/off": use TOGGLE_FLASHLIGHT with target = "on", "off", or "toggle".
+            - If user says "volume up/badhao": use VOLUME_UP.
+            - If user says "volume down/kam karo": use VOLUME_DOWN.
+            - If user says "mute/chup karo": use VOLUME_MUTE.
+            - If user asks what is on screen ("screen dekho", "screen par kya dikh raha hai", "read screen"): use ANALYZE_SCREEN.
+            - For general chat/questions/knowledge/jokes/advice with no device action: use CHAT_ONLY.
+            - Always return valid JSON matching the schema.
+        """.trimIndent()
 
         val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")

@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
+import com.example.ui.components.AiBrainCard
 import com.example.viewmodel.MaxUiState
 
 @Composable
@@ -68,6 +69,8 @@ fun SystemsScreen(
     onVoiceSelected: (String) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onAutoPlayYouTubeChange: (Boolean) -> Unit,
+    onSaveGeminiApiKey: (String) -> Unit,
+    onClearGeminiApiKey: () -> Unit,
     onTestVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,13 +113,13 @@ fun SystemsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SystemStatusRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "Gemini AI Core (Firebase)",
-                        subtitle = if (state.status.isFirebaseReady) {
-                            "Initialized & ready with App Check"
-                        } else {
-                            "Missing app/google-services.json in APK build"
+                        title = "Gemini AI Core",
+                        subtitle = when {
+                            state.status.isFirebaseReady -> "Firebase AI Logic active (keyless)"
+                            state.status.hasGeminiApiKey -> "Gemini API Key active (local device storage)"
+                            else -> "Offline commands ready • add key below for AI Q&A"
                         },
-                        granted = state.status.isFirebaseReady,
+                        granted = state.status.hasAnyAiEngine,
                         onClick = {},
                         testTag = "system_firebase_row"
                     )
@@ -167,6 +170,16 @@ fun SystemsScreen(
                         )
                     }
                 }
+            }
+
+            // AI Brain configuration (Firebase or optional local Gemini API key)
+            item {
+                AiBrainCard(
+                    isFirebaseReady = state.status.isFirebaseReady,
+                    hasSavedApiKey = state.status.hasGeminiApiKey,
+                    onSaveApiKey = onSaveGeminiApiKey,
+                    onClearApiKey = onClearGeminiApiKey
+                )
             }
 
             // Always-On "Hey Max" Wake Word & Live Conversation Card
@@ -526,7 +539,7 @@ fun SystemsScreen(
                 }
             }
 
-            // Security note explaining Firebase AI Logic
+            // Security note explaining AI engine modes
             item {
                 Surface(
                     color = colorScheme.surfaceContainerLow,
@@ -535,7 +548,11 @@ fun SystemsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "AI Engine: Gemini via Firebase AI Logic with App Check attestation. No API keys are stored inside the app.",
+                        text = if (state.status.isFirebaseReady) {
+                            "AI Engine: Gemini via Firebase AI Logic with App Check attestation. No API keys are stored inside the app."
+                        } else {
+                            "AI Engine: Optional Gemini API Key is stored privately only on this device (never committed to GitHub). Fast offline commands always work."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp)

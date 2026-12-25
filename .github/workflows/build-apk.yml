@@ -95,8 +95,8 @@ jobs:
             echo "title=Max AI v1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
             cat <<'EOF' > release-assets/release-notes.md
           Automated APK build for **Max AI** (installs & runs without crashing).
-          Working right now: Hey Max wake word, Live Chat, silent mic (no Google beep), male baritone voice, and instant local device commands (apps, calls, YouTube, torch, volume, scroll, type, click).
-          Note: `app/google-services.json` was missing during this build, so cloud Firebase AI answers are paused. To enable them, add `GOOGLE_SERVICES_JSON` in Repo Settings → Secrets and variables → Actions (or upload `app/google-services.json` into `app/`) and re-run the workflow.
+          Working right now: Hey Max wake word, Live Chat, silent mic (no Google beep), male baritone voice, and instant local device commands (hearing check, greetings, time/date, apps, calls, YouTube, torch, volume, scroll, type, click).
+          For full AI chat & screen vision: either paste your Gemini API key inside the app (**Systems → AI Brain**), or add `GOOGLE_SERVICES_JSON` in Repo Settings → Secrets and variables → Actions and re-run the workflow.
           EOF
           fi
 

@@ -78,6 +78,7 @@ data class VoiceOption(
 
 data class SystemStatus(
     val isFirebaseReady: Boolean = false,
+    val hasGeminiApiKey: Boolean = false,
     val hasMicPermission: Boolean = false,
     val hasCallPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
@@ -89,7 +90,10 @@ data class SystemStatus(
     val isTtsReady: Boolean = false,
     val activeVoiceName: String = "",
     val activeVoiceLocale: String = ""
-)
+) {
+    val hasAnyAiEngine: Boolean
+        get() = isFirebaseReady || hasGeminiApiKey
+}
 
 enum class LanguageMode(val tag: String, val label: String) {
     HINGLISH("hi-IN", "Hinglish"),

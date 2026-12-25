@@ -41,6 +41,21 @@ class MaxPreferences(context: Context) {
             .apply()
     }
 
+    fun loadGeminiApiKey(): String =
+        prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
+
+    fun saveGeminiApiKey(apiKey: String) {
+        prefs.edit()
+            .putString(KEY_GEMINI_API_KEY, apiKey.trim())
+            .apply()
+    }
+
+    fun clearGeminiApiKey() {
+        prefs.edit()
+            .remove(KEY_GEMINI_API_KEY)
+            .apply()
+    }
+
     private companion object {
         const val PREFS_NAME = "max_ai_prefs"
         const val KEY_VOICE_PITCH = "voice_pitch"
@@ -52,5 +67,6 @@ class MaxPreferences(context: Context) {
         const val KEY_WAKE_WORD = "wake_word_enabled"
         const val KEY_LIVE_CONV = "live_conversation_enabled"
         const val KEY_WAKE_HIGH_SENS = "wake_high_sensitivity"
+        const val KEY_GEMINI_API_KEY = "user_gemini_api_key"
     }
 }
