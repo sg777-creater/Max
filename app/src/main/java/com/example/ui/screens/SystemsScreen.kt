@@ -360,7 +360,7 @@ fun SystemsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "MALE VOICE LAB",
+                                text = "GEMINI MALE VOICES (16)",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colorScheme.primary
                             )
@@ -368,7 +368,7 @@ fun SystemsScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Active: ${state.status.activeVoiceName.ifBlank { "Auto Male Baritone" }}",
+                            text = "Active: ${state.status.activeVoiceName.ifBlank { "Orus · JARVIS Firm" }} · Pure Hindi",
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant
                         )
@@ -443,14 +443,14 @@ fun SystemsScreen(
                         if (state.availableVoices.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Installed Voices (Male Prioritized)",
+                                text = "Select Gemini Male Voice (All 16)",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.availableVoices.take(10), key = { it.name }) { voice ->
-                                    val isSelected = state.settings.selectedVoiceName == voice.name
+                                items(state.availableVoices, key = { it.name }) { voice ->
+                                    val isSelected = state.settings.selectedVoiceName.equals(voice.name, ignoreCase = true)
                                     FilterChip(
                                         selected = isSelected,
                                         onClick = { onVoiceSelected(voice.name) },
@@ -464,7 +464,8 @@ fun SystemsScreen(
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = colorScheme.primaryContainer,
                                             selectedLabelColor = colorScheme.primary
-                                        )
+                                        ),
+                                        modifier = Modifier.testTag("gemini_voice_${voice.name}")
                                     )
                                 }
                             }
@@ -533,7 +534,7 @@ fun SystemsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Test Max Male Voice")
+                            Text("Test Gemini Male Voice")
                         }
                     }
                 }

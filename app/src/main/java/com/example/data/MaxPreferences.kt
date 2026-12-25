@@ -14,10 +14,12 @@ class MaxPreferences(context: Context) {
         val langTag = prefs.getString(KEY_LANG_MODE, LanguageMode.HINGLISH.name)
         val lang = LanguageMode.entries.firstOrNull { it.name == langTag }
             ?: LanguageMode.HINGLISH
+        val rawVoice = prefs.getString(KEY_VOICE_NAME, "").orEmpty()
+        val geminiVoice = com.example.model.GeminiMaleVoice.fromId(rawVoice).id
         return MaxSettings(
-            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 0.84f).coerceIn(0.55f, 1.35f),
+            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 0.88f).coerceIn(0.55f, 1.35f),
             voiceRate = prefs.getFloat(KEY_VOICE_RATE, 1.05f).coerceIn(0.65f, 1.5f),
-            selectedVoiceName = prefs.getString(KEY_VOICE_NAME, "").orEmpty(),
+            selectedVoiceName = geminiVoice,
             languageMode = lang,
             autoSpeakReplies = prefs.getBoolean(KEY_AUTO_SPEAK, true),
             autoPlayFirstYouTubeResult = prefs.getBoolean(KEY_AUTO_PLAY_YT, true),

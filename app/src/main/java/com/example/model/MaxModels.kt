@@ -101,10 +101,40 @@ enum class LanguageMode(val tag: String, val label: String) {
     ENGLISH_US("en-US", "English (US)")
 }
 
+enum class GeminiMaleVoice(
+    val id: String,
+    val title: String,
+    val styleTag: String
+) {
+    ORUS("Orus", "Orus", "JARVIS Firm"),
+    CHARON("Charon", "Charon", "Deep Calm"),
+    RASALGETHI("Rasalgethi", "Rasalgethi", "Narrator"),
+    ALNILAM("Alnilam", "Alnilam", "Confident"),
+    SCHEDAR("Schedar", "Schedar", "Steady"),
+    IAPETUS("Iapetus", "Iapetus", "Crystal Clear"),
+    ALGIEBA("Algieba", "Algieba", "Smooth"),
+    ALGENIB("Algenib", "Algenib", "Gravelly Deep"),
+    ENCELADUS("Enceladus", "Enceladus", "Soft Warm"),
+    UMBRIEL("Umbriel", "Umbriel", "Relaxed"),
+    PUCK("Puck", "Puck", "Upbeat"),
+    FENRIR("Fenrir", "Fenrir", "Energetic"),
+    ACHIRD("Achird", "Achird", "Friendly"),
+    ZUBENELGENUBI("Zubenelgenubi", "Zubenelgenubi", "Casual"),
+    SADACHBIA("Sadachbia", "Sadachbia", "Lively"),
+    SADALTAGER("Sadaltager", "Sadaltager", "Knowledgeable");
+
+    companion object {
+        fun fromId(value: String?): GeminiMaleVoice {
+            if (value.isNullOrBlank()) return ORUS
+            return entries.firstOrNull { it.id.equals(value.trim(), ignoreCase = true) } ?: ORUS
+        }
+    }
+}
+
 data class MaxSettings(
-    val voicePitch: Float = 0.84f,
+    val voicePitch: Float = 0.88f,
     val voiceRate: Float = 1.05f,
-    val selectedVoiceName: String = "",
+    val selectedVoiceName: String = GeminiMaleVoice.ORUS.id,
     val languageMode: LanguageMode = LanguageMode.HINGLISH,
     val autoSpeakReplies: Boolean = true,
     val autoPlayFirstYouTubeResult: Boolean = true,

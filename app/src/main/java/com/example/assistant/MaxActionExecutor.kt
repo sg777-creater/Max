@@ -59,7 +59,10 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     private suspend fun playOnYouTube(query: String, autoPlay: Boolean): ActionExecutionResult {
-        val cleanQuery = query.trim().ifEmpty { "trending music" }
+        val cleanQuery = query.trim()
+            .replace(Regex("\\b(on\\s+youtube|in\\s+youtube|youtube|gana|gaana|song|video|music)\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifEmpty { query.trim().ifEmpty { "trending music" } }
         val encoded = Uri.encode(cleanQuery)
         val youtubeIntent = Intent(
             Intent.ACTION_VIEW,
@@ -91,14 +94,15 @@ class MaxActionExecutor(private val context: Context) {
 
         val service = MaxAccessibilityService.instance
         if (autoPlay && service != null) {
-            // Wait for YouTube search results to render, then tap top video result
-            delay(2300L)
-            val clicked = service.clickFirstYouTubeVideo()
-            return if (clicked) {
-                ActionExecutionResult("Playing top result for \"$cleanQuery\" on YouTube", true)
-            } else {
-                ActionExecutionResult("Opened YouTube search for \"$cleanQuery\"", true)
+            // Fast polling: play top YouTube result as soon as results render
+            val waitSteps = listOf(950L, 650L, 650L, 750L)
+            for (waitMs in waitSteps) {
+                delay(waitMs)
+                if (service.clickFirstYouTubeVideo()) {
+                    return ActionExecutionResult("Playing \"$cleanQuery\" on YouTube", true)
+                }
             }
+            return ActionExecutionResult("Opened YouTube search for \"$cleanQuery\"", true)
         }
 
         return ActionExecutionResult(
@@ -140,16 +144,27 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     private fun lookupContactPhone(nameQuery: String): String? {
+        val cleaned = nameQuery.trim()
+            .replace(Regex("^(to|my|ji)\\s+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+(ko|ji|please|bro)$", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val aliases = buildContactAliases(cleaned)
+
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
         val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$nameQuery%")
 
-        return context.contentResolver.query(uri, projection, selection, selectionArgs, null)
-            ?.use { cursor ->
+        for (candidate in aliases) {
+            val match = context.contentResolver.query(
+                uri,
+                projection,
+                selection,
+                arrayOf("%$candidate%"),
+                null
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val numberIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                     if (numberIdx >= 0) cursor.getString(numberIdx)?.trim() else null
@@ -157,6 +172,36 @@ class MaxActionExecutor(private val context: Context) {
                     null
                 }
             }
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
+    private fun buildContactAliases(raw: String): List<String> {
+        val key = raw.lowercase()
+        val extras = when {
+            key in setOf("dad", "papa", "father", "daddy", "पापा", "डैड", "पिताजी", "अब्बू") ->
+                listOf("dad", "papa", "father", "daddy", "पापा")
+            key in setOf("mom", "mummy", "mother", "maa", "मम्मी", "माँ", "मां", "मदर") ->
+                listOf("mom", "mummy", "maa", "mother", "मम्मी")
+            key in setOf("brother", "bhai", "bhaiya", "भाई", "भैया") ->
+                listOf("bhai", "bhaiya", "brother", "भाई")
+            key in setOf("sister", "didi", "behna", "दीदी", "बहन") ->
+                listOf("didi", "sister", "behna", "दीदी")
+            else -> emptyList()
+        }
+        return (listOf(raw) + extras).distinct()
+    }
+
+    private fun countCallableSims(): Int {
+        return runCatching {
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+                telecom?.callCapablePhoneAccounts?.size ?: 1
+            } else {
+                1
+            }
+        }.getOrDefault(1)
     }
 
     private fun placeCall(
@@ -176,16 +221,18 @@ class MaxActionExecutor(private val context: Context) {
 
         val useDirectCall = directCall && hasCallPerm
         val action = if (useDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        // Intentionally omit EXTRA_PHONE_ACCOUNT_HANDLE so Android shows the native Dual-SIM picker automatically
         val intent = Intent(action, Uri.parse("tel:$clean")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
 
+        val simCount = countCallableSims()
         val targetDesc = displayLabel.ifBlank { clean }
-        return if (useDirectCall) {
-            ActionExecutionResult("Calling $targetDesc", true)
-        } else {
-            ActionExecutionResult("Opened dialer for $targetDesc", true)
+        return when {
+            useDirectCall && simCount > 1 -> ActionExecutionResult("Calling $targetDesc — choose SIM 1 or SIM 2", true)
+            useDirectCall -> ActionExecutionResult("Calling $targetDesc", true)
+            else -> ActionExecutionResult("Opened dialer for $targetDesc", true)
         }
     }
 

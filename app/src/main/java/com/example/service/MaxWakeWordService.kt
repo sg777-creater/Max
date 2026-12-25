@@ -126,10 +126,10 @@ class MaxWakeWordService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
             }
 
             isListeningNow = true
@@ -198,7 +198,7 @@ class MaxWakeWordService : Service() {
                     stopSelf()
                     return
                 }
-                else -> 320L
+                else -> 160L
             }
             if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
                 resetRecognizer()
@@ -208,12 +208,12 @@ class MaxWakeWordService : Service() {
 
         override fun onResults(results: Bundle?) {
             isListeningNow = false
-            beepSilencer.restore(delayMs = 200L)
+            beepSilencer.restore(delayMs = 160L)
             val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             if (handleCandidates(candidates, isPartial = false)) {
                 return
             }
-            scheduleRestart(240L)
+            scheduleRestart(140L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -349,7 +349,7 @@ class MaxWakeWordService : Service() {
         private const val TAG = "MaxWakeWordSvc"
         private const val CHANNEL_ID = "max_wake_word_channel"
         private const val NOTIFICATION_ID = 4107
-        private const val TRIGGER_COOLDOWN_MS = 1800L
+        private const val TRIGGER_COOLDOWN_MS = 1100L
 
         const val ACTION_STOP = "com.example.ACTION_STOP_WAKE_WORD"
         const val EXTRA_HIGH_SENSITIVITY = "com.example.EXTRA_HIGH_SENSITIVITY"
@@ -359,12 +359,12 @@ class MaxWakeWordService : Service() {
         const val EXTRA_INLINE_COMMAND = "com.example.EXTRA_INLINE_COMMAND"
 
         private val STRICT_WAKE_REGEX = Regex(
-            "(?:^|\\s)(?:hey\\s+|ok\\s+|hello\\s+|hi\\s+|sun\\s+|suno\\s+|सुनो\\s+|अरे\\s+)?(max|maxx|मैक्स|मॅक्स|मेक्स)(?:\\b|[\\s,!.?]+)(.*)$",
+            "(?:^|\\s)(?:hey\\s+|ok\\s+|hello\\s+|hi\\s+|sun\\s+|suno\\s+|सुनो\\s+|अरे\\s+|हे\\s+)?(max|maxx|macs|macks|मैक्स|मॅक्स|मेक्स|माक्स)(?:\\b|[\\s,!.?]+)(.*)$",
             RegexOption.IGNORE_CASE
         )
 
         private val HIGH_SENS_WAKE_REGEX = Regex(
-            "(?:^|\\s)(?:hey\\s+|ok\\s+|hello\\s+|hi\\s+|sun\\s+|suno\\s+|सुनो\\s+|अरे\\s+)?(max|maxx|macs|macks|mex|marks|मैक्स|मॅक्स|मेक्स|मक्स|मैक्स्)(?:\\b|[\\s,!.?]+)(.*)$",
+            "(?:^|\\s)(?:hey\\s+|ok\\s+|hello\\s+|hi\\s+|sun\\s+|suno\\s+|सुनो\\s+|अरे\\s+|हे\\s+)?(max|maxx|macs|macks|mack|mac|mex|marks|mag|mags|mix|matt|maths|मैक्स|मॅक्स|मेक्स|मक्स|माक्स|मैक्स्|मैक|मेक्स्|मिक्स|मॅक्स्)(?:\\b|[\\s,!.?]+)(.*)$",
             RegexOption.IGNORE_CASE
         )
 

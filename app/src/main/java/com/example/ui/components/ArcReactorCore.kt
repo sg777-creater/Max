@@ -157,25 +157,68 @@ fun ArcReactorCore(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accent.copy(alpha = 0.34f + smoothedLevel * 0.22f),
-                        accent.copy(alpha = 0.10f),
+                        accent.copy(alpha = 0.28f + smoothedLevel * 0.26f),
+                        accent.copy(alpha = 0.08f),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = baseRadius * 0.95f
+                    radius = baseRadius * 0.96f
                 ),
-                radius = baseRadius * 0.95f,
+                radius = baseRadius * 0.96f,
                 center = center
             )
 
+            // 3D rotating Fibonacci dotted particle sphere (reactive to live voice level)
+            val sphereRadius = baseRadius * (0.72f + smoothedLevel * 0.14f) * (0.96f + (pulse - 0.92f) * 0.5f)
+            val yaw = (outerRotation * PI / 180.0)
+            val cosY = cos(yaw).toFloat()
+            val sinY = sin(yaw).toFloat()
+            val tilt = 0.34f
+            val cosT = cos(tilt)
+            val sinT = sin(tilt)
+            val dotCount = 220
+            val goldenAngle = 2.3999632f
+
+            for (i in 0 until dotCount) {
+                val y0 = 1f - (i.toFloat() / (dotCount - 1)) * 2f
+                val ringR = kotlin.math.sqrt((1f - y0 * y0).coerceAtLeast(0f))
+                val theta = goldenAngle * i
+                val x0 = cos(theta) * ringR
+                val z0 = sin(theta) * ringR
+
+                // Rotate around Y axis
+                val x1 = x0 * cosY + z0 * sinY
+                val z1 = -x0 * sinY + z0 * cosY
+                // Subtle X tilt for 3D depth
+                val y2 = y0 * cosT - z1 * sinT
+                val z2 = y0 * sinT + z1 * cosT
+
+                val depth = ((z2 + 1f) * 0.5f).coerceIn(0f, 1f)
+                val ripple = if (smoothedLevel > 0.05f) {
+                    1f + sin(theta * 3f + outerRotation * 0.15f) * smoothedLevel * 0.08f
+                } else {
+                    1f
+                }
+                val px = center.x + x1 * sphereRadius * ripple
+                val py = center.y + y2 * sphereRadius * ripple
+                val dotSize = (1.1f + depth * 2.1f + smoothedLevel * 0.9f).dp.toPx() * 0.58f
+                val dotAlpha = (0.14f + depth * 0.80f).coerceIn(0f, 0.96f)
+
+                drawCircle(
+                    color = accent.copy(alpha = dotAlpha),
+                    radius = dotSize,
+                    center = Offset(px, py)
+                )
+            }
+
             // Outer precision tick ring
-            val tickRadius = baseRadius * 0.89f
-            rotate(degrees = outerRotation * 0.35f, pivot = center) {
+            val tickRadius = baseRadius * 0.92f
+            rotate(degrees = outerRotation * 0.28f, pivot = center) {
                 val ticks = 48
                 for (i in 0 until ticks) {
                     val angleRad = (i * (360f / ticks)) * (PI / 180.0)
                     val isMajor = i % 4 == 0
-                    val innerR = tickRadius - (if (isMajor) 10.dp.toPx() else 4.dp.toPx())
+                    val innerR = tickRadius - (if (isMajor) 8.dp.toPx() else 3.dp.toPx())
                     val start = Offset(
                         center.x + (cos(angleRad) * innerR).toFloat(),
                         center.y + (sin(angleRad) * innerR).toFloat()
@@ -185,77 +228,27 @@ fun ArcReactorCore(
                         center.y + (sin(angleRad) * tickRadius).toFloat()
                     )
                     drawLine(
-                        color = accent.copy(alpha = if (isMajor) 0.72f else 0.25f),
+                        color = accent.copy(alpha = if (isMajor) 0.52f else 0.16f),
                         start = start,
                         end = end,
-                        strokeWidth = if (isMajor) 2.dp.toPx() else 1.dp.toPx(),
+                        strokeWidth = if (isMajor) 1.6.dp.toPx() else 0.9.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
             }
 
-            // Counter-rotating arc segments
-            val arcOuterRadius = baseRadius * 0.75f + levelBoost * 0.4f
-            rotate(degrees = outerRotation, pivot = center) {
-                val arcSize = Size(arcOuterRadius * 2f, arcOuterRadius * 2f)
-                val topLeft = Offset(center.x - arcOuterRadius, center.y - arcOuterRadius)
-                listOf(0f, 120f, 240f).forEach { startAngle ->
-                    drawArc(
-                        color = accent.copy(alpha = 0.85f),
-                        startAngle = startAngle,
-                        sweepAngle = 72f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // Inner fast arc ring
-            val arcInnerRadius = baseRadius * 0.60f + levelBoost * 0.55f
-            rotate(degrees = innerRotation, pivot = center) {
-                val arcSize = Size(arcInnerRadius * 2f, arcInnerRadius * 2f)
-                val topLeft = Offset(center.x - arcInnerRadius, center.y - arcInnerRadius)
-                listOf(25f, 145f, 265f).forEach { startAngle ->
-                    drawArc(
-                        color = accent.copy(alpha = 0.55f),
-                        startAngle = startAngle,
-                        sweepAngle = 54f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // Pulsing energy ring
-            val energyRadius = baseRadius * 0.43f * pulse + levelBoost
+            // Subtle inner core ring for touch anchor
+            val coreRingR = baseRadius * 0.34f + smoothedLevel * baseRadius * 0.05f
             drawCircle(
-                color = accent.copy(alpha = 0.30f),
-                radius = energyRadius + 6.dp.toPx(),
-                center = center,
-                style = Stroke(width = 1.5.dp.toPx())
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.90f),
-                        accent.copy(alpha = 0.25f),
-                        colorScheme.surface.copy(alpha = 0.94f)
-                    ),
-                    center = center,
-                    radius = baseRadius * 0.42f
-                ),
-                radius = baseRadius * 0.42f,
+                color = colorScheme.surface.copy(alpha = 0.72f),
+                radius = coreRingR,
                 center = center
             )
             drawCircle(
-                color = accent,
-                radius = baseRadius * 0.42f,
+                color = accent.copy(alpha = 0.65f),
+                radius = coreRingR,
                 center = center,
-                style = Stroke(width = 2.5.dp.toPx())
+                style = Stroke(width = 1.5.dp.toPx())
             )
         }
 

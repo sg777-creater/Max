@@ -52,7 +52,7 @@ data class MaxUiState(
     val phase: AssistantPhase = AssistantPhase.STANDBY,
     val liveTranscript: String = "",
     val lastUserCommand: String = "",
-    val assistantReply: String = "Namaste Sir, main Max hoon. Hukum kijiye — kya karna hai?",
+    val assistantReply: String = "नमस्ते सर, मैं मैक्स हूँ। हुकुम कीजिए — क्या करना है?",
     val lastActionBadge: String = "",
     val lastActionSucceeded: Boolean = true,
     val errorMessage: String? = null,
@@ -103,6 +103,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     private var shouldEndLiveAfterSpeech = false
 
     init {
+        voiceEngine.setGeminiApiKeyProvider { prefs.loadGeminiApiKey() }
         voiceEngine.applySettings(_uiState.value.settings)
         seedStarterMacros()
         observeSystemStreams()
@@ -322,7 +323,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             submitCommand(cleanInline)
         } else {
             val greet = when (_uiState.value.settings.languageMode) {
-                LanguageMode.HINGLISH -> "Ji Sir, sun raha hoon."
+                LanguageMode.HINGLISH -> "जी सर, सुन रहा हूँ।"
                 LanguageMode.ENGLISH_IN -> "Yes Sir, listening."
                 LanguageMode.ENGLISH_US -> "Yes Sir, I am listening."
             }
@@ -338,7 +339,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             if (_uiState.value.settings.autoSpeakReplies) {
                 voiceEngine.speak(greet)
             } else {
-                scheduleAutoRelisten(150L)
+                scheduleAutoRelisten(100L)
             }
         }
     }
@@ -408,9 +409,9 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSpeechError(message: String) {
-        // In live conversation mode, gently retry once on silence timeout before falling back
+        // In live conversation mode, retry promptly on silence timeout
         if (_uiState.value.isLiveChatActive && message.contains("sunayi", ignoreCase = true)) {
-            scheduleAutoRelisten(350L)
+            scheduleAutoRelisten(200L)
             return
         }
         _uiState.update {
@@ -441,7 +442,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (_uiState.value.isLiveChatActive) {
-            scheduleAutoRelisten(300L)
+            scheduleAutoRelisten(180L)
         } else {
             _uiState.update { state ->
                 val nextPhase = if (state.phase == AssistantPhase.SPEAKING) {
@@ -918,13 +919,14 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testMaxVoice() {
+        val voice = com.example.model.GeminiMaleVoice.fromId(_uiState.value.settings.selectedVoiceName)
         val sample = when (_uiState.value.settings.languageMode) {
             LanguageMode.HINGLISH ->
-                "Namaste Sir, main Max hoon. Aapka personal AI assistant online hai. Hukum kijiye!"
+                "नमस्ते सर, मैं मैक्स हूँ — आपकी सेवा में हाज़िर। अभी मेरी आवाज़ ${voice.title} मोड में है, हुकुम कीजिए।"
             LanguageMode.ENGLISH_IN ->
-                "Good evening Sir. Max systems are online and ready for your command."
+                "Good evening Sir. Max systems are online in ${voice.title} voice, ready for your orders."
             LanguageMode.ENGLISH_US ->
-                "Systems online, Sir. I am Max, your personal assistant. What are your orders?"
+                "Systems online, Sir. Speaking with ${voice.title} voice. What are your orders?"
         }
         _uiState.update { it.copy(assistantReply = sample) }
         voiceEngine.speak(sample)

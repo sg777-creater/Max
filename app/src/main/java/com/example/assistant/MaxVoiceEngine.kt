@@ -12,12 +12,20 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import com.example.ai.GeminiTtsEngine
+import com.example.model.GeminiMaleVoice
 import com.example.model.LanguageMode
 import com.example.model.MaxSettings
 import com.example.model.VoiceOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -31,6 +39,7 @@ class MaxVoiceEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val beepSilencer = MicBeepSilencer(appContext)
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -39,6 +48,21 @@ class MaxVoiceEngine(
     private var activeLanguageTag: String = "hi-IN"
     private var clientRetryDone: Boolean = false
     private var useDefaultLocaleFallback: Boolean = false
+    private var geminiSpeakJob: Job? = null
+    private var geminiApiKeyProvider: () -> String = { "" }
+
+    private val geminiTtsEngine = GeminiTtsEngine(
+        onSpeakingChanged = { speaking ->
+            mainHandler.post {
+                _isSpeaking.value = speaking
+                if (!speaking) _audioLevel.value = 0f
+                onSpeakingStateChanged(speaking)
+            }
+        },
+        onAudioLevel = { level ->
+            _audioLevel.value = level
+        }
+    )
 
     private val _isTtsReady = MutableStateFlow(false)
     val isTtsReady: StateFlow<Boolean> = _isTtsReady.asStateFlow()
@@ -52,29 +76,44 @@ class MaxVoiceEngine(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
-    private val _availableVoices = MutableStateFlow<List<VoiceOption>>(emptyList())
+    // Exclusively exposes the 16 official Gemini male voices (old Android TTS list removed)
+    private val _availableVoices = MutableStateFlow<List<VoiceOption>>(
+        GeminiMaleVoice.entries.map { voice ->
+            VoiceOption(
+                name = voice.id,
+                displayName = "${voice.title} · ${voice.styleTag}",
+                localeTag = "hi-IN",
+                isLikelyMale = true,
+                isNetwork = true
+            )
+        }
+    )
     val availableVoices: StateFlow<List<VoiceOption>> = _availableVoices.asStateFlow()
 
-    private val _activeVoiceName = MutableStateFlow("")
+    private val _activeVoiceName = MutableStateFlow("Orus · JARVIS Firm")
     val activeVoiceName: StateFlow<String> = _activeVoiceName.asStateFlow()
 
-    private val _activeVoiceLocale = MutableStateFlow("")
+    private val _activeVoiceLocale = MutableStateFlow("hi-IN")
     val activeVoiceLocale: StateFlow<String> = _activeVoiceLocale.asStateFlow()
 
     init {
-        initTts()
+        initFallbackTts()
     }
 
-    private fun initTts() {
+    fun setGeminiApiKeyProvider(provider: () -> String) {
+        geminiApiKeyProvider = provider
+    }
+
+    private fun initFallbackTts() {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 _isTtsReady.value = true
                 setupTtsListener()
-                refreshVoicesAndApply(currentSettings)
-                Log.d(TAG, "TTS initialized successfully")
+                applyFallbackHindiMaleVoice(currentSettings)
+                Log.d(TAG, "Backup on-device Hindi TTS initialized")
             } else {
                 _isTtsReady.value = false
-                Log.e(TAG, "TTS initialization failed with status $status")
+                Log.e(TAG, "Backup TTS initialization failed with status $status")
             }
         }
     }
@@ -117,59 +156,28 @@ class MaxVoiceEngine(
 
     fun applySettings(settings: MaxSettings) {
         currentSettings = settings
+        val geminiVoice = GeminiMaleVoice.fromId(settings.selectedVoiceName)
+        _activeVoiceName.value = "${geminiVoice.title} · ${geminiVoice.styleTag}"
+        _activeVoiceLocale.value = settings.languageMode.tag
         if (_isTtsReady.value) {
-            refreshVoicesAndApply(settings)
+            applyFallbackHindiMaleVoice(settings)
         }
     }
 
-    private fun refreshVoicesAndApply(settings: MaxSettings) {
+    private fun applyFallbackHindiMaleVoice(settings: MaxSettings) {
         val engine = tts ?: return
         val rawVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
-
         val preferredLocales = when (settings.languageMode) {
             LanguageMode.HINGLISH -> listOf("hi-in", "en-in", "en-us", "en-gb")
             LanguageMode.ENGLISH_IN -> listOf("en-in", "hi-in", "en-gb", "en-us")
             LanguageMode.ENGLISH_US -> listOf("en-us", "en-gb", "en-in", "hi-in")
         }
 
-        val options = rawVoices
-            .filter { voice ->
-                val tag = voice.locale.toLanguageTag().lowercase()
-                tag.startsWith("hi") || tag.startsWith("en")
-            }
-            .map { voice ->
-                VoiceOption(
-                    name = voice.name,
-                    displayName = buildReadableVoiceName(voice),
-                    localeTag = voice.locale.toLanguageTag(),
-                    isLikelyMale = isLikelyMaleVoice(voice.name),
-                    isNetwork = voice.isNetworkConnectionRequired
-                )
-            }
-            .sortedWith(
-                compareByDescending<VoiceOption> { it.isLikelyMale }
-                    .thenBy { preferredLocaleRank(it.localeTag, preferredLocales) }
-                    .thenBy { it.isNetwork }
-                    .thenBy { it.displayName }
-            )
-
-        _availableVoices.value = options
-
-        val chosenVoice: Voice? = if (settings.selectedVoiceName.isNotBlank()) {
-            rawVoices.firstOrNull { it.name == settings.selectedVoiceName }
-        } else {
-            pickBestMaleVoice(rawVoices, preferredLocales)
-        }
-
+        val chosenVoice = pickBestMaleVoice(rawVoices, preferredLocales)
         if (chosenVoice != null) {
             runCatching { engine.voice = chosenVoice }
-            _activeVoiceName.value = buildReadableVoiceName(chosenVoice)
-            _activeVoiceLocale.value = chosenVoice.locale.toLanguageTag()
         } else {
-            val fallbackLocale = Locale.forLanguageTag(settings.languageMode.tag)
-            engine.language = fallbackLocale
-            _activeVoiceName.value = "Male Baritone (${fallbackLocale.displayLanguage})"
-            _activeVoiceLocale.value = fallbackLocale.toLanguageTag()
+            engine.language = Locale.forLanguageTag(settings.languageMode.tag)
         }
 
         engine.setPitch(settings.voicePitch.coerceIn(0.55f, 1.35f))
@@ -182,15 +190,11 @@ class MaxVoiceEngine(
             val name = voice.name.lowercase()
             val localeTag = voice.locale.toLanguageTag().lowercase()
             var score = 0
-
             val rank = preferredLocaleRank(localeTag, preferredLocales)
-            score += (100 - rank * 22).coerceAtLeast(0)
-
-            if (isLikelyMaleVoice(name)) score += 60
-            if (isLikelyFemaleVoice(name)) score -= 50
-            if (!voice.isNetworkConnectionRequired) score += 12
-            if (voice.quality >= Voice.QUALITY_HIGH) score += 10
-
+            score += (100 - rank * 24).coerceAtLeast(0)
+            if (isLikelyMaleVoice(name)) score += 70
+            if (isLikelyFemaleVoice(name)) score -= 55
+            if (voice.quality >= Voice.QUALITY_HIGH) score += 12
             score
         }
     }
@@ -215,39 +219,55 @@ class MaxVoiceEngine(
         return FEMALE_HINTS.any { hint -> n.contains(hint) }
     }
 
-    private fun buildReadableVoiceName(voice: Voice): String {
-        val localeLabel = voice.locale.toLanguageTag()
-        val genderBadge = when {
-            isLikelyMaleVoice(voice.name) -> "Male"
-            isLikelyFemaleVoice(voice.name) -> "Standard"
-            else -> "Neural"
-        }
-        val shortCode = voice.name
-            .substringAfterLast("-")
-            .replace("#", " ")
-            .replace("_", " ")
-            .take(16)
-        return "$genderBadge · $localeLabel ($shortCode)"
-    }
-
     fun speak(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val engine = tts ?: return
-        if (!_isTtsReady.value) return
 
-        // Always make sure Max's voice stream is unmuted before speaking
         beepSilencer.restore()
+        stopSpeakingSilent()
+
+        val selectedGemini = GeminiMaleVoice.fromId(currentSettings.selectedVoiceName)
+        val apiKey = geminiApiKeyProvider().trim()
+
+        if (apiKey.isNotEmpty()) {
+            _isSpeaking.value = true
+            geminiSpeakJob = engineScope.launch {
+                val played = geminiTtsEngine.speakBlocking(
+                    apiKey = apiKey,
+                    text = clean,
+                    voiceName = selectedGemini.id,
+                    speechRate = currentSettings.voiceRate
+                )
+                if (!played) {
+                    speakWithDeviceFallback(clean)
+                }
+            }
+        } else {
+            speakWithDeviceFallback(clean)
+        }
+    }
+
+    private fun speakWithDeviceFallback(text: String) {
+        val engine = tts
+        if (engine == null || !_isTtsReady.value) {
+            _isSpeaking.value = false
+            _audioLevel.value = 0f
+            onSpeakingStateChanged(false)
+            return
+        }
         engine.setPitch(currentSettings.voicePitch.coerceIn(0.55f, 1.35f))
         engine.setSpeechRate(currentSettings.voiceRate.coerceIn(0.65f, 1.5f))
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
     }
 
     /**
-     * Stops TTS without triggering onSpeakingStateChanged(false),
+     * Stops active Gemini TTS or device TTS without firing onSpeakingStateChanged(false),
      * preventing recursive auto-relisten races when switching to listening or executing.
      */
     fun stopSpeakingSilent() {
+        geminiSpeakJob?.cancel()
+        geminiSpeakJob = null
+        geminiTtsEngine.stop()
         tts?.stop()
         _isSpeaking.value = false
         _audioLevel.value = 0f
@@ -258,7 +278,7 @@ class MaxVoiceEngine(
         onSpeakingStateChanged(false)
     }
 
-    fun startListening(languageTag: String, handoffDelayMs: Long = 160L) {
+    fun startListening(languageTag: String, handoffDelayMs: Long = 90L) {
         activeLanguageTag = languageTag
         clientRetryDone = false
         useDefaultLocaleFallback = false
@@ -281,7 +301,7 @@ class MaxVoiceEngine(
             return
         }
 
-        // Always reset the SpeechRecognizer instance to eliminate ERROR_CLIENT (5) stale state races
+        // Always reset recognizer instance to eliminate ERROR_CLIENT (5) stale state races
         destroyRecognizerInternal()
 
         try {
@@ -296,8 +316,12 @@ class MaxVoiceEngine(
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Collect top 5 hypotheses so smart command scoring eliminates mishears
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
                 if (!useDefaultLocaleFallback && activeLanguageTag.isNotBlank()) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageTag)
@@ -305,8 +329,7 @@ class MaxVoiceEngine(
             }
 
             _isListening.value = true
-            _audioLevel.value = 0.2f
-            // Suppress Google SpeechRecognizer start chime without muting ongoing media/TTS
+            _audioLevel.value = 0.22f
             beepSilencer.suppressBeep(includeMusicIfSilent = true)
             recognizer.startListening(intent)
         } catch (e: Exception) {
@@ -333,7 +356,7 @@ class MaxVoiceEngine(
             pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingStartRunnable = null
             runCatching { speechRecognizer?.stopListening() }
-            beepSilencer.restore(delayMs = 260L)
+            beepSilencer.restore(delayMs = 240L)
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -353,7 +376,7 @@ class MaxVoiceEngine(
     private fun createRecognitionListener() = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             _isListening.value = true
-            beepSilencer.restore(delayMs = 250L)
+            beepSilencer.restore(delayMs = 220L)
         }
 
         override fun onBeginningOfSpeech() {
@@ -362,7 +385,8 @@ class MaxVoiceEngine(
         }
 
         override fun onRmsChanged(rmsdB: Float) {
-            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            // Boosted sensitivity curve so soft Hindi speech visually pulses the orb cleanly
+            val normalized = ((rmsdB + 2.5f) / 10f).coerceIn(0f, 1f)
             _audioLevel.value = normalized
         }
 
@@ -378,15 +402,13 @@ class MaxVoiceEngine(
             Log.w(TAG, "SpeechRecognizer onError code=$error retryDone=$clientRetryDone")
             _isListening.value = false
             _audioLevel.value = 0f
-            beepSilencer.restore(delayMs = 220L)
+            beepSilencer.restore(delayMs = 180L)
             destroyRecognizerInternal()
 
-            // Automatically recover ONCE from ERROR_CLIENT (5) or ERROR_RECOGNIZER_BUSY (8)
-            // using a fresh recognizer and device-default locale fallback.
             if (!clientRetryDone && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                 clientRetryDone = true
                 useDefaultLocaleFallback = (error == SpeechRecognizer.ERROR_CLIENT)
-                scheduleFreshListen(320L)
+                scheduleFreshListen(220L)
                 return
             }
 
@@ -401,7 +423,7 @@ class MaxVoiceEngine(
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice engine busy tha. Phir se try karein."
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                 SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                    "Selected language pack missing. Try English (US) in Systems."
+                    "Selected language pack missing. Try English (IN) in Systems."
                 else -> "Voice recognition failed ($error)."
             }
             onSpeechError(msg)
@@ -410,24 +432,23 @@ class MaxVoiceEngine(
         override fun onResults(results: Bundle?) {
             _isListening.value = false
             _audioLevel.value = 0f
-            beepSilencer.restore(delayMs = 220L)
+            beepSilencer.restore(delayMs = 180L)
             destroyRecognizerInternal()
-            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-            if (text.isNotEmpty()) {
-                onSpeechFinal(text)
+
+            val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val confidences = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            val best = pickBestTranscript(candidates, confidences)
+
+            if (best.isNotEmpty()) {
+                onSpeechFinal(best)
             } else {
                 onSpeechError("Kuch samajh nahi aaya, Sir. Phir se try karein.")
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
+            val candidates = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val partial = pickBestTranscript(candidates, null)
             if (partial.isNotEmpty()) {
                 onSpeechPartial(partial)
             }
@@ -436,10 +457,53 @@ class MaxVoiceEngine(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 
+    /**
+     * Scores up to 5 SpeechRecognizer hypotheses using recognizer confidence plus
+     * command-vocabulary & router matching so misheard Hinglish/Hindi commands resolve accurately.
+     */
+    private fun pickBestTranscript(
+        candidates: List<String>,
+        confidences: FloatArray?
+    ): String {
+        if (candidates.isEmpty()) return ""
+        if (candidates.size == 1) return candidates.first().trim()
+
+        var bestText = candidates.first().trim()
+        var bestScore = Float.NEGATIVE_INFINITY
+
+        candidates.forEachIndexed { idx, raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return@forEachIndexed
+
+            val baseConf = confidences?.getOrNull(idx)?.takeIf { it >= 0f }
+                ?: (1f - idx * 0.14f).coerceAtLeast(0.2f)
+            var score = baseConf * 100f
+
+            // Strong boost if this exact hypothesis resolves cleanly as a Max command
+            if (MaxFastCommandRouter.tryRoute(trimmed) != null) {
+                score += 48f
+            }
+
+            val lower = trimmed.lowercase()
+            val keywordHits = COMMAND_ACCURACY_KEYWORDS.count { lower.contains(it) }
+            score += keywordHits * 10f
+
+            if (score > bestScore) {
+                bestScore = score
+                bestText = trimmed
+            }
+        }
+
+        return bestText
+    }
+
     fun release() {
         mainHandler.post {
             pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingStartRunnable = null
+            geminiSpeakJob?.cancel()
+            geminiSpeakJob = null
+            geminiTtsEngine.stop()
             beepSilencer.restore()
             destroyRecognizerInternal()
             runCatching {
@@ -447,6 +511,7 @@ class MaxVoiceEngine(
                 tts?.shutdown()
             }
             tts = null
+            engineScope.cancel()
             _isTtsReady.value = false
             _isListening.value = false
             _isSpeaking.value = false
@@ -455,6 +520,15 @@ class MaxVoiceEngine(
 
     private companion object {
         const val TAG = "MaxVoiceEngine"
+
+        val COMMAND_ACCURACY_KEYWORDS = listOf(
+            "youtube", "call", "phone", "dad", "papa", "mummy", "mom", "bhai",
+            "scroll", "open", "kholo", "chalao", "play", "song", "gana", "video",
+            "whatsapp", "chrome", "camera", "settings", "torch", "flashlight",
+            "volume", "back", "home", "mute", "click", "type", "screen",
+            "कॉल", "फोन", "पापा", "मम्मी", "यूट्यूब", "खोलो", "चलाओ",
+            "नीचे", "ऊपर", "टॉर्च", "फ्लैशलाइट", "वॉल्यूम", "बैक", "होम"
+        )
 
         val MALE_HINTS = listOf(
             "male", "man", "rishi", "aaron", "daniel", "arjun", "madhav",
