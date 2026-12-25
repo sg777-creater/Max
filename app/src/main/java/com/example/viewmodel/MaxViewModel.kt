@@ -13,6 +13,8 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiLiveSession
+import com.example.ai.LiveToolCall
 import com.example.ai.MaxAiRepository
 import com.example.ai.isFirebaseConfigured
 import com.example.assistant.MaxActionExecutor
@@ -24,6 +26,7 @@ import com.example.data.MaxPreferences
 import com.example.data.QuickMacroEntity
 import com.example.model.AssistantPhase
 import com.example.model.LanguageMode
+import com.example.model.MaxActionCommand
 import com.example.model.MaxActionType
 import com.example.model.MaxAiDecision
 import com.example.model.MaxSettings
@@ -58,6 +61,8 @@ data class MaxUiState(
     val errorMessage: String? = null,
     val isLiveTypingMode: Boolean = false,
     val isLiveChatActive: Boolean = false,
+    val isGeminiLiveActive: Boolean = false,
+    val liveModelLabel: String = "",
     val settings: MaxSettings = MaxSettings(),
     val status: SystemStatus = SystemStatus(),
     val availableVoices: List<VoiceOption> = emptyList(),
@@ -96,7 +101,91 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         onSpeakingStateChanged = ::handleSpeakingChanged
     )
 
-    val audioLevel: StateFlow<Float> = voiceEngine.audioLevel
+    private val _liveAudioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = combine(
+        _uiState,
+        voiceEngine.audioLevel,
+        _liveAudioLevel
+    ) { state, classicLevel, liveLevel ->
+        if (state.isGeminiLiveActive) liveLevel else classicLevel
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0f)
+
+    private val geminiLiveSession = GeminiLiveSession(
+        context = appContext,
+        onConnected = { modelName ->
+            _uiState.update {
+                it.copy(
+                    isGeminiLiveActive = true,
+                    isLiveChatActive = true,
+                    liveModelLabel = modelName,
+                    errorMessage = null,
+                    phase = AssistantPhase.LISTENING
+                )
+            }
+        },
+        onPhaseChanged = { nextPhase ->
+            _uiState.update { state ->
+                if (state.isLiveChatActive || nextPhase == AssistantPhase.THINKING) {
+                    state.copy(phase = nextPhase)
+                } else {
+                    state
+                }
+            }
+        },
+        onAudioLevel = { level ->
+            _liveAudioLevel.value = level
+        },
+        onUserTranscript = { text ->
+            _uiState.update {
+                it.copy(
+                    liveTranscript = text,
+                    lastUserCommand = text
+                )
+            }
+        },
+        onAssistantTranscript = { text ->
+            _uiState.update {
+                it.copy(
+                    assistantReply = text,
+                    lastActionBadge = "LIVE_HD",
+                    lastActionSucceeded = true
+                )
+            }
+        },
+        onToolCall = ::handleLiveToolCall,
+        onFallbackNeeded = { reason ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                Log.w(TAG, "Falling back from Gemini Live: $reason")
+                _uiState.update {
+                    it.copy(
+                        isGeminiLiveActive = false,
+                        liveModelLabel = "",
+                        errorMessage = null
+                    )
+                }
+                if (_uiState.value.isLiveChatActive && _uiState.value.status.hasMicPermission) {
+                    voiceEngine.startListening(_uiState.value.settings.languageMode.tag)
+                } else {
+                    _uiState.update { it.copy(phase = AssistantPhase.STANDBY) }
+                    MaxWakeWordService.setPaused(false)
+                }
+            }
+        },
+        onClosed = {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                _liveAudioLevel.value = 0f
+                _uiState.update {
+                    it.copy(
+                        isGeminiLiveActive = false,
+                        isLiveChatActive = false,
+                        liveModelLabel = "",
+                        phase = if (it.phase == AssistantPhase.ERROR) it.phase else AssistantPhase.STANDBY
+                    )
+                }
+                MaxWakeWordService.setPaused(false)
+            }
+        }
+    )
 
     private val recentConversation = ArrayDeque<Pair<String, String>>()
     private var autoRelistenJob: Job? = null
@@ -246,6 +335,20 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         keepLiveChat: Boolean = _uiState.value.settings.liveConversationEnabled && !liveTyping
     ) {
         autoRelistenJob?.cancel()
+        if (geminiLiveSession.isRunning) {
+            geminiLiveSession.stop()
+            _uiState.update {
+                it.copy(
+                    phase = AssistantPhase.STANDBY,
+                    isLiveTypingMode = false,
+                    isLiveChatActive = false,
+                    isGeminiLiveActive = false,
+                    liveModelLabel = ""
+                )
+            }
+            MaxWakeWordService.setPaused(false)
+            return
+        }
         if (voiceEngine.isListening.value) {
             voiceEngine.stopListening()
             _uiState.update {
@@ -280,24 +383,138 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null
             )
         }
+        // Upgrade directly to full-duplex Gemini Live WebSocket when user has an API key
+        val apiKey = prefs.loadGeminiApiKey().trim()
+        if (keepLiveChat && !liveTyping && apiKey.isNotEmpty()) {
+            startGeminiLiveMode(apiKey, initialPrompt = null)
+            return
+        }
         voiceEngine.startListening(_uiState.value.settings.languageMode.tag)
+    }
+
+    private fun startGeminiLiveMode(apiKey: String, initialPrompt: String?) {
+        autoRelistenJob?.cancel()
+        voiceEngine.cancelListening()
+        voiceEngine.stopSpeakingSilent()
+        MaxWakeWordService.setPaused(true)
+        _uiState.update {
+            it.copy(
+                phase = AssistantPhase.THINKING,
+                isLiveChatActive = true,
+                isLiveTypingMode = false,
+                isGeminiLiveActive = true,
+                liveTranscript = "",
+                errorMessage = null
+            )
+        }
+        geminiLiveSession.start(
+            apiKey = apiKey,
+            voiceName = _uiState.value.settings.selectedVoiceName,
+            languageMode = _uiState.value.settings.languageMode,
+            initialPrompt = initialPrompt
+        )
+    }
+
+    private fun handleLiveToolCall(call: LiveToolCall) {
+        viewModelScope.launch {
+            val action = when (call.name) {
+                "play_youtube" -> MaxActionCommand(
+                    type = MaxActionType.YOUTUBE_SEARCH_PLAY,
+                    target = call.args.optString("query")
+                )
+                "call_contact" -> MaxActionCommand(
+                    type = MaxActionType.CALL_CONTACT,
+                    target = call.args.optString("name")
+                )
+                "call_number" -> MaxActionCommand(
+                    type = MaxActionType.CALL_NUMBER,
+                    target = call.args.optString("number")
+                )
+                "open_app" -> MaxActionCommand(
+                    type = MaxActionType.OPEN_APP,
+                    target = call.args.optString("appName")
+                )
+                "scroll_screen" -> MaxActionCommand(
+                    type = if (call.args.optString("direction").equals("up", true)) {
+                        MaxActionType.SCROLL_UP
+                    } else {
+                        MaxActionType.SCROLL_DOWN
+                    }
+                )
+                "toggle_flashlight" -> MaxActionCommand(
+                    type = MaxActionType.TOGGLE_FLASHLIGHT,
+                    target = call.args.optString("state", "toggle")
+                )
+                "volume_control" -> MaxActionCommand(
+                    type = when (call.args.optString("action").lowercase()) {
+                        "up" -> MaxActionType.VOLUME_UP
+                        "down" -> MaxActionType.VOLUME_DOWN
+                        else -> MaxActionType.VOLUME_MUTE
+                    }
+                )
+                "system_nav" -> MaxActionCommand(
+                    type = when (call.args.optString("target").lowercase()) {
+                        "home" -> MaxActionType.GLOBAL_HOME
+                        "recents" -> MaxActionType.GLOBAL_RECENTS
+                        "notifications" -> MaxActionType.GLOBAL_NOTIFICATIONS
+                        else -> MaxActionType.GLOBAL_BACK
+                    }
+                )
+                else -> null
+            }
+
+            if (action == null) {
+                geminiLiveSession.sendToolResponse(call.id, call.name, "Unsupported action", false)
+                return@launch
+            }
+
+            val result = actionExecutor.execute(
+                command = action,
+                autoPlayYouTube = _uiState.value.settings.autoPlayFirstYouTubeResult
+            )
+            saveLog("Live: ${call.name}", result.summary, action.type.name, result.succeeded)
+            _uiState.update {
+                it.copy(
+                    lastActionBadge = action.type.name,
+                    lastActionSucceeded = result.succeeded
+                )
+            }
+            geminiLiveSession.sendToolResponse(call.id, call.name, result.summary, result.succeeded)
+        }
     }
 
     fun toggleLiveChat() {
         val next = !_uiState.value.isLiveChatActive
         if (next) {
             shouldEndLiveAfterSpeech = false
-            _uiState.update { it.copy(isLiveChatActive = true, isLiveTypingMode = false) }
-            if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
-                toggleListening(liveTyping = false, keepLiveChat = true)
+            if (!_uiState.value.status.hasMicPermission) {
+                _uiState.update {
+                    it.copy(
+                        phase = AssistantPhase.ERROR,
+                        errorMessage = "Microphone permission required. Please allow mic access."
+                    )
+                }
+                return
+            }
+            val apiKey = prefs.loadGeminiApiKey().trim()
+            if (apiKey.isNotEmpty()) {
+                startGeminiLiveMode(apiKey, initialPrompt = null)
+            } else {
+                _uiState.update { it.copy(isLiveChatActive = true, isLiveTypingMode = false) }
+                if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                    toggleListening(liveTyping = false, keepLiveChat = true)
+                }
             }
         } else {
             autoRelistenJob?.cancel()
+            geminiLiveSession.stop()
             voiceEngine.cancelListening()
             voiceEngine.stopSpeaking()
             _uiState.update {
                 it.copy(
                     isLiveChatActive = false,
+                    isGeminiLiveActive = false,
+                    liveModelLabel = "",
                     phase = AssistantPhase.STANDBY
                 )
             }
@@ -312,6 +529,28 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         MaxWakeWordService.setPaused(true)
 
         val cleanInline = inlineCommand?.trim().orEmpty()
+        val apiKey = prefs.loadGeminiApiKey().trim()
+
+        // If Gemini Live is already active, shoot the inline question straight down the open socket!
+        if (geminiLiveSession.isReady && cleanInline.isNotEmpty()) {
+            _uiState.update { it.copy(lastUserCommand = cleanInline, errorMessage = null) }
+            geminiLiveSession.sendTextTurn(cleanInline)
+            return
+        }
+
+        if (apiKey.isNotEmpty() && _uiState.value.status.hasMicPermission) {
+            val fast = if (cleanInline.isNotEmpty()) MaxFastCommandRouter.tryRoute(cleanInline) else null
+            if (fast != null) {
+                submitCommand(cleanInline)
+                return
+            }
+            startGeminiLiveMode(
+                apiKey = apiKey,
+                initialPrompt = cleanInline.ifEmpty { null }
+            )
+            return
+        }
+
         if (cleanInline.isNotEmpty()) {
             _uiState.update {
                 it.copy(
@@ -478,9 +717,17 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopSpeaking() {
         autoRelistenJob?.cancel()
+        geminiLiveSession.stop()
         voiceEngine.stopSpeaking()
-        if (_uiState.value.isLiveChatActive) {
-            _uiState.update { it.copy(isLiveChatActive = false, phase = AssistantPhase.STANDBY) }
+        if (_uiState.value.isLiveChatActive || _uiState.value.isGeminiLiveActive) {
+            _uiState.update {
+                it.copy(
+                    isLiveChatActive = false,
+                    isGeminiLiveActive = false,
+                    liveModelLabel = "",
+                    phase = AssistantPhase.STANDBY
+                )
+            }
         }
         MaxWakeWordService.setPaused(false)
     }
@@ -512,7 +759,17 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
             // FAST PATH (<5ms): Execute deterministic Hindi/Hinglish/English device commands immediately!
             val instantDecision = MaxFastCommandRouter.tryRoute(commandText)
             if (instantDecision != null) {
+                if (isExit && geminiLiveSession.isRunning) {
+                    geminiLiveSession.stop()
+                }
                 executeDecision(commandText, instantDecision, badgeOverride = if (isExit) "STANDBY" else "INSTANT")
+                return@launch
+            }
+
+            // If full-duplex Gemini Live WebSocket is open, send straight down the wire (<1s reply!)
+            if (geminiLiveSession.isReady) {
+                _uiState.update { it.copy(phase = AssistantPhase.THINKING) }
+                geminiLiveSession.sendTextTurn(commandText)
                 return@launch
             }
 
@@ -1038,6 +1295,7 @@ class MaxViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         autoRelistenJob?.cancel()
         MaxWakeWordService.setPaused(false)
+        geminiLiveSession.release()
         voiceEngine.release()
     }
 

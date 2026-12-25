@@ -295,7 +295,11 @@ fun CoreScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.isLiveChatActive) "LIVE: ON" else "LIVE CHAT",
+                            text = when {
+                                state.isGeminiLiveActive -> "LIVE HD: ON"
+                                state.isLiveChatActive -> "LIVE: ON"
+                                else -> "LIVE CHAT"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             softWrap = false,
@@ -343,15 +347,23 @@ fun CoreScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = when (state.phase) {
-                    AssistantPhase.LISTENING -> state.liveTranscript.ifBlank { "Sun raha hoon, Sir…" }
-                    AssistantPhase.DICTATING -> state.liveTranscript.ifBlank { "Boliye — screen par type ho raha hai…" }
-                    AssistantPhase.THINKING -> "Gemini AI command samajh raha hai…"
-                    AssistantPhase.SPEAKING -> "Tap core to mute voice"
+                text = when {
+                    state.isGeminiLiveActive && state.phase == AssistantPhase.SPEAKING ->
+                        "Live HD (${state.settings.selectedVoiceName}) · Beech mein bolkar rok sakte hain"
+                    state.isGeminiLiveActive && state.phase == AssistantPhase.LISTENING ->
+                        state.liveTranscript.ifBlank { "Live HD Connected — seedha Hindi mein bolein, Sir…" }
+                    state.phase == AssistantPhase.LISTENING ->
+                        state.liveTranscript.ifBlank { "Sun raha hoon, Sir…" }
+                    state.phase == AssistantPhase.DICTATING ->
+                        state.liveTranscript.ifBlank { "Boliye — screen par type ho raha hai…" }
+                    state.phase == AssistantPhase.THINKING ->
+                        if (state.isGeminiLiveActive) "Live HD connect ho raha hai…" else "Gemini AI jawab la raha hai…"
+                    state.phase == AssistantPhase.SPEAKING ->
+                        "Tap core to mute voice"
                     else -> stringResource(R.string.tap_to_speak)
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = colorScheme.onSurfaceVariant,
+                color = if (state.isGeminiLiveActive) colorScheme.primary else colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
