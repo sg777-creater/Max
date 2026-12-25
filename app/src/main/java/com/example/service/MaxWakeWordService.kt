@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -29,6 +27,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.assistant.MicBeepSilencer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class MaxWakeWordService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var beepSilencer: MicBeepSilencer
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningNow = false
     private var isDestroyed = false
@@ -54,6 +54,7 @@ class MaxWakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        beepSilencer = MicBeepSilencer(this)
         createNotificationChannel()
     }
 
@@ -132,9 +133,12 @@ class MaxWakeWordService : Service() {
             }
 
             isListeningNow = true
+            // Silence Google SpeechRecognizer open beep in background wake loop
+            beepSilencer.suppressBeep(includeMusicIfSilent = false)
             speechRecognizer?.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Wake startListening failed", e)
+            beepSilencer.restore()
             isListeningNow = false
             resetRecognizer()
             scheduleRestart(900L)
@@ -170,18 +174,23 @@ class MaxWakeWordService : Service() {
     private fun createListener() = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             isListeningNow = true
+            beepSilencer.restore(delayMs = 260L)
         }
 
-        override fun onBeginningOfSpeech() = Unit
+        override fun onBeginningOfSpeech() {
+            beepSilencer.restore()
+        }
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
             isListeningNow = false
+            beepSilencer.suppressBeep(includeMusicIfSilent = false)
         }
 
         override fun onError(error: Int) {
             isListeningNow = false
+            beepSilencer.restore(delayMs = 200L)
             val delay = when (error) {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1400L
@@ -199,6 +208,7 @@ class MaxWakeWordService : Service() {
 
         override fun onResults(results: Bundle?) {
             isListeningNow = false
+            beepSilencer.restore(delayMs = 200L)
             val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             if (handleCandidates(candidates, isPartial = false)) {
                 return
@@ -255,12 +265,7 @@ class MaxWakeWordService : Service() {
     }
 
     private fun playWakeFeedback() {
-        runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
-            tone.startTone(ToneGenerator.TONE_PROP_ACK, 120)
-            mainHandler.postDelayed({ tone.release() }, 200L)
-        }
-
+        // Silent haptic pulse only — no click or beep chime sound
         runCatching {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -269,10 +274,10 @@ class MaxWakeWordService : Service() {
                 getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createOneShot(60L, VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator?.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator?.vibrate(60L)
+                vibrator?.vibrate(45L)
             }
         }
     }
@@ -328,6 +333,7 @@ class MaxWakeWordService : Service() {
     override fun onDestroy() {
         isDestroyed = true
         stopWakeListeningInternal()
+        beepSilencer.restore()
         resetRecognizer()
         _isRunning.value = false
         _isPaused.value = false

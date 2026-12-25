@@ -30,6 +30,7 @@ class MaxVoiceEngine(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val beepSilencer = MicBeepSilencer(appContext)
 
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -235,6 +236,8 @@ class MaxVoiceEngine(
         val engine = tts ?: return
         if (!_isTtsReady.value) return
 
+        // Always make sure Max's voice stream is unmuted before speaking
+        beepSilencer.restore()
         engine.setPitch(currentSettings.voicePitch.coerceIn(0.55f, 1.35f))
         engine.setSpeechRate(currentSettings.voiceRate.coerceIn(0.65f, 1.5f))
         engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
@@ -303,9 +306,12 @@ class MaxVoiceEngine(
 
             _isListening.value = true
             _audioLevel.value = 0.2f
+            // Suppress Google SpeechRecognizer start chime without muting ongoing media/TTS
+            beepSilencer.suppressBeep(includeMusicIfSilent = true)
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start listening", e)
+            beepSilencer.restore()
             destroyRecognizerInternal()
             _isListening.value = false
             _audioLevel.value = 0f
@@ -327,6 +333,7 @@ class MaxVoiceEngine(
             pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingStartRunnable = null
             runCatching { speechRecognizer?.stopListening() }
+            beepSilencer.restore(delayMs = 260L)
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -337,6 +344,7 @@ class MaxVoiceEngine(
             pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingStartRunnable = null
             destroyRecognizerInternal()
+            beepSilencer.restore()
             _isListening.value = false
             _audioLevel.value = 0f
         }
@@ -345,10 +353,12 @@ class MaxVoiceEngine(
     private fun createRecognitionListener() = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             _isListening.value = true
+            beepSilencer.restore(delayMs = 250L)
         }
 
         override fun onBeginningOfSpeech() {
             _isListening.value = true
+            beepSilencer.restore()
         }
 
         override fun onRmsChanged(rmsdB: Float) {
@@ -361,12 +371,14 @@ class MaxVoiceEngine(
         override fun onEndOfSpeech() {
             _isListening.value = false
             _audioLevel.value = 0f
+            beepSilencer.suppressBeep(includeMusicIfSilent = true)
         }
 
         override fun onError(error: Int) {
             Log.w(TAG, "SpeechRecognizer onError code=$error retryDone=$clientRetryDone")
             _isListening.value = false
             _audioLevel.value = 0f
+            beepSilencer.restore(delayMs = 220L)
             destroyRecognizerInternal()
 
             // Automatically recover ONCE from ERROR_CLIENT (5) or ERROR_RECOGNIZER_BUSY (8)
@@ -398,6 +410,7 @@ class MaxVoiceEngine(
         override fun onResults(results: Bundle?) {
             _isListening.value = false
             _audioLevel.value = 0f
+            beepSilencer.restore(delayMs = 220L)
             destroyRecognizerInternal()
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
@@ -427,6 +440,7 @@ class MaxVoiceEngine(
         mainHandler.post {
             pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingStartRunnable = null
+            beepSilencer.restore()
             destroyRecognizerInternal()
             runCatching {
                 tts?.stop()
